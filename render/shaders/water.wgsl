@@ -1,0 +1,165 @@
+// Depth-aware refractive & reflective water surface for natural rivers, creeks, and lakes.
+// Uses Exact's SCENE_COPY (resolved opaque HDR color + linear view depth) for Beer-Lambert
+// underwater absorption, sunlit riverbed caustics, flowing wave normals, Fresnel sky/sun/moon
+// reflections, and shoreline foam.
+
+@group(1) @binding(1) var shadow_maps: texture_depth_2d_array;
+@group(1) @binding(2) var shadow_sampler: sampler_comparison;
+@group(1) @binding(3) var scene_color: texture_2d<f32>;
+@group(1) @binding(4) var scene_depth: texture_2d<f32>;
+
+struct WaterVarying {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) flow: vec2<f32>,
+}
+
+@vertex
+fn water_vs(
+    @location(0) position: vec3<f32>,
+    @location(1) flow: vec2<f32>,
+    @location(2) _flags: u32,
+) -> WaterVarying {
+    return WaterVarying(frame.view_proj * vec4(position, 1.0), position, flow);
+}
+
+/// Layered flowing wave normal perturbation.
+fn water_normal(world_xz: vec2<f32>, flow: vec2<f32>, time: f32, dist: f32) -> vec3<f32> {
+    let speed = time * 0.95;
+    let f = select(flow, vec2(0.35, 0.20), length(flow) < 0.05);
+    let p1 = world_xz * 0.72 - f * speed * 1.15;
+    let p2 = world_xz * 1.65 + vec2(f.y, -f.x) * speed * 0.85 + vec2(11.3, 4.7);
+    let p3 = world_xz * 3.40 - f * speed * 1.75 + vec2(-6.2, 19.1);
+
+    let eps = 0.08;
+    let h0 = vnoise2(p1) * 0.55 + vnoise2(p2) * 0.30 + vnoise2(p3) * 0.15;
+    let hx = vnoise2(p1 + vec2(eps, 0.0)) * 0.55 + vnoise2(p2 + vec2(eps * 2.2, 0.0)) * 0.30 + vnoise2(p3 + vec2(eps * 4.5, 0.0)) * 0.15;
+    let hz = vnoise2(p1 + vec2(0.0, eps)) * 0.55 + vnoise2(p2 + vec2(0.0, eps * 2.2)) * 0.30 + vnoise2(p3 + vec2(0.0, eps * 4.5)) * 0.15;
+
+    // Attenuate high-frequency wave slope at distance to stay shimmer-free.
+    let strength = mix(0.24, 0.06, clamp(dist / 140.0, 0.0, 1.0));
+    let dx = (hx - h0) / eps * strength;
+    let dz = (hz - h0) / eps * strength;
+    return normalize(vec3(-dx, 1.0, -dz));
+}
+
+/// Crisp dual-layer animated underwater caustics net.
+fn water_caustic_pattern(xz: vec2<f32>, time: f32) -> f32 {
+    let a = vnoise2(xz * 1.25 + vec2(time * 0.38, time * 0.24));
+    let b = vnoise2(xz * 1.65 - vec2(time * 0.28, -time * 0.35) + vec2(7.1, 3.3));
+    let ridge = 1.0 - abs(a - b) * 2.6;
+    return pow(clamp(ridge, 0.0, 1.0), 3.0);
+}
+
+fn water_shadow_vis(world: vec3<f32>, view_dist: f32) -> f32 {
+    let strength = atmos.shadow_dir_blend.w;
+    if strength <= 0.01 || view_dist >= atmos.shadow_splits.y {
+        return 1.0;
+    }
+    let layer = select(1, 0, view_dist < atmos.shadow_splits.x);
+    let clip = atmos.shadow_mats[layer] * vec4(world + vec3(0.0, 0.12, 0.0), 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if uv.x <= 0.002 || uv.x >= 0.998 || uv.y <= 0.002 || uv.y >= 0.998 || ndc.z <= 0.0 || ndc.z >= 1.0 {
+        return 1.0;
+    }
+    let s = textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, layer, ndc.z - 0.0005);
+    return mix(1.0, s, strength);
+}
+
+@fragment
+fn water_fs(input: WaterVarying) -> @location(0) vec4<f32> {
+    let time = atmos.water_params.y;
+    let view_vec = frame.camera_alpha.xyz - input.world;
+    let dist = length(view_vec);
+    let v = view_vec / max(dist, 0.001);
+    let from_below = frame.camera_alpha.y < input.world.y;
+
+    let n_top = water_normal(input.world.xz, input.flow, time, dist);
+    let n = select(n_top, -n_top, from_below);
+
+    // Read resolved scene color & linear depth underneath this pixel (clamped to active viewport!).
+    let max_px = vec2<i32>(
+        max(i32(atmos.viewport_info.x) - 1, 0),
+        max(i32(atmos.viewport_info.y) - 1, 0),
+    );
+    let px = clamp(vec2<i32>(input.clip.xy), vec2(0), max_px);
+    let refract_off = vec2<i32>(n_top.xz * select(16.0, 6.0, dist > 40.0));
+    let px_refract = clamp(px + refract_off, vec2(0), max_px);
+
+    let surface_view_z = dot(frame.view_depth, vec4(input.world, 1.0));
+    let bed_depth_raw = textureLoad(scene_depth, px_refract, 0).r;
+    let bed_depth_center = textureLoad(scene_depth, px, 0).r;
+    let use_refract = bed_depth_raw > surface_view_z + 0.02;
+    let sample_px = select(px, px_refract, use_refract);
+    let bed_depth = select(bed_depth_center, bed_depth_raw, use_refract);
+    let bed_color = textureLoad(scene_color, sample_px, 0).rgb;
+
+    let water_thickness = select(max(bed_depth - surface_view_z, 0.0), 12.0, bed_depth <= 0.0);
+
+    let sun_dir = normalize(atmos.sun_dir_int.xyz);
+    let sun_int = atmos.sun_dir_int.w;
+    let moon_dir = normalize(atmos.moon_dir_int.xyz);
+    let moon_int = atmos.moon_dir_int.w;
+    let shadow_vis = water_shadow_vis(input.world, dist);
+    let cloud_vis = cloud_shadow_at(input.world);
+
+    // Schlick Fresnel reflection (F0 = 0.02 for water, rising sharply at grazing angles!).
+    let ndv = max(dot(n, v), 0.001);
+    let fresnel = select(
+        0.025 + 0.975 * pow(1.0 - ndv, 4.5),
+        smoothstep(0.60, 0.72, 1.0 - ndv), // Snell's window total internal reflection from below!
+        from_below,
+    );
+
+    // Physical sky reflection (with subtle cloud brightness lift on reflected sky).
+    let refl_dir = reflect(-v, n);
+    let refl_sky = eval_physical_sky(vec3(refl_dir.x, max(refl_dir.y, 0.01), refl_dir.z), false);
+    let cloud_refl_tint = mix(vec3(1.0), vec3(1.08, 1.07, 1.05), atmos.cloud_params.y * 0.45);
+    var reflection = refl_sky * cloud_refl_tint;
+
+    // Blazing golden sun specular path & shimmering silver moon specular path on waves!
+    if !from_below {
+        if sun_int > 0.01 && sun_dir.y > 0.0 {
+            let h = normalize(sun_dir + v);
+            let ndh = max(dot(n, h), 0.0);
+            let glitter = pow(ndh, 360.0) * 9.5 + pow(ndh, 48.0) * 0.45;
+            reflection += atmos.sun_color_time.xyz * (sun_int * glitter * shadow_vis * cloud_vis);
+        }
+        if moon_int > 0.01 && moon_dir.y > 0.0 {
+            let h = normalize(moon_dir + v);
+            let ndh = max(dot(n, h), 0.0);
+            let moon_glint = pow(ndh, 240.0) * 5.2 + pow(ndh, 36.0) * 0.35;
+            reflection += atmos.moon_color_phase.xyz * (moon_int * moon_glint * shadow_vis);
+        }
+    }
+
+    // Beer-Lambert depth-based underwater transmittance & scattering!
+    let absorb = exp(-water_thickness * vec3(0.42, 0.15, 0.10));
+    let deep_scatter_col = vec3(0.018, 0.105, 0.135)
+        * (atmos.sun_color_time.xyz * sun_int * 0.65 * cloud_vis + atmos.sky_ambient.xyz * 0.55 + vec3(0.04));
+
+    // Sunlit caustics projected onto shallow riverbeds & canal floors (culled beyond 150m where sub-pixel!).
+    var lit_bed = bed_color;
+    if dist < 150.0 {
+        let caustic_fade = exp(-water_thickness * 0.22) * smoothstep(0.05, 0.35, water_thickness);
+        let caustic = water_caustic_pattern(input.world.xz, time) * caustic_fade * shadow_vis * cloud_vis;
+        lit_bed += atmos.sun_color_time.xyz * (sun_int * caustic * 0.38);
+    }
+
+    let refracted = mix(deep_scatter_col, lit_bed, absorb);
+    var color = mix(refracted, reflection, clamp(fresnel, 0.0, 0.96));
+
+    // Delicate white shoreline & masonry-edge foam where water meets land!
+    if !from_below && dist < 115.0 && water_thickness < 0.55 {
+        let foam_noise = vnoise2(input.world.xz * 3.8 + vec2(time * 0.45, -time * 0.32));
+        let foam = smoothstep(0.50, 0.04, water_thickness) * smoothstep(0.32, 0.78, foam_noise);
+        let foam_light = atmos.sun_color_time.xyz * sun_int * 0.48 * shadow_vis * cloud_vis
+            + atmos.sky_ambient.xyz * 0.55
+            + atmos.moon_color_phase.xyz * moon_int * 0.35;
+        color = mix(color, foam_light * 0.88, foam * 0.55);
+    }
+
+    color = apply_aerial_perspective(color, input.world, dist);
+    return vec4(finite_hdr(color), 1.0);
+}

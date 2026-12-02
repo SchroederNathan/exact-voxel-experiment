@@ -1,0 +1,20 @@
+// End-to-end host tests for Voxel World's Seed Explorer, first-person HUD,
+// native World sheet controls, and flight toggle (macos, ios, android, linux, web).
+test "Seed Explorer previews worlds, enters first-person, and toggles sky & flight"
+  expect tree has "play"
+  expect tree has "seed-input"
+  tap "preset-fjords"
+  tap "preset-river"
+  tap "play"
+  expect tree has "hud-biome"
+  clock +300
+  expect text "hud-mode" == "Walk"
+  tap "sky-drawer-btn"
+  clock +400
+  expect tree has "time-sunset"
+  tap "time-sunset"
+  tap "btn-fly"
+  clock +200
+  tap "panel-close"
+  clock +400
+  expect text "hud-mode" == "Fly"

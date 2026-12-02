@@ -1,0 +1,245 @@
+use RowText from "exact:content"
+
+routes nav
+  world "/"
+    controls "/controls"
+
+shape Hud
+  mode: string
+  biome: string
+  seed_label: string
+  x: number
+  y: number
+  z: number
+  time_label: string
+  phase_label: string
+  time_hours: number
+  day_speed: number
+  cloud_coverage: number
+  flying: bool
+  sprinting: bool
+  submerged: bool
+  explore: bool
+  presented: bool
+
+shape Viewport
+  pointer: string
+  width: number
+  height: number
+
+shape Page
+  platform: string
+
+component VoxelWorld
+  state seedInput = "sunlit-river"
+  state activeSeed = "sunlit-river"
+  state randomCount = 0
+  state quality = "auto"
+  state explore = false
+  state paused = false
+  state again = false
+  state timeDraft = 7.15
+  state cloudsDraft = 0.52
+  resource hud = exactSurface("world") as shape Hud
+  resource viewport = exactViewport() as shape Viewport
+  resource page = exactPage() as shape Page
+  derive touch = viewport.pointer == "coarse"
+  derive seedDirty = seedInput.trim() != "" and seedInput.trim() != activeSeed
+  derive modeLabel = hud.flying ? "Fly" : (hud.submerged ? "Swim" : (hud.sprinting ? "Sprint" : "Walk"))
+
+  action setSeedInput(value: string)
+    seedInput = value
+
+  action applySeed
+    let trimmed = seedInput.trim()
+    let next = trimmed == "" ? "sunlit-river" : trimmed
+    seedInput = next
+    activeSeed = next
+
+  action pickSeed(seed: string)
+    seedInput = seed
+    activeSeed = seed
+
+  action randomizeSeed
+    let next = randomCount + 1
+    let nextSeed = `horizon-${next * 7919 + 104729}`
+    randomCount = next
+    seedInput = nextSeed
+    activeSeed = nextSeed
+
+  action startExplore
+    let trimmed = seedInput.trim()
+    let next = trimmed == "" ? "sunlit-river" : trimmed
+    seedInput = next
+    activeSeed = next
+    explore = true
+    paused = false
+
+  action openControls
+    timeDraft = hud.time_hours
+    cloudsDraft = hud.cloud_coverage
+    if top(nav).name != "controls"
+      nav = push(nav, "/controls")
+
+  action closeControls
+    if top(nav).name == "controls"
+      nav = back(nav)
+
+  action openSeedExplorer
+    if top(nav).name == "controls"
+      nav = back(nav)
+    explore = false
+    paused = false
+
+  action togglePause
+    paused = not paused
+
+  action setTime(hours: number)
+    timeDraft = hours
+    postMessage(`time:${hours}`, "world")
+
+  action setClouds(coverage: number)
+    cloudsDraft = coverage
+    postMessage(`clouds:${coverage}`, "world")
+
+  action setSpeed(speed: number)
+    postMessage(`speed:${speed}`, "world")
+
+  action setFly(on: bool)
+    if on != hud.flying
+      postMessage("fly", "world")
+
+  action toggleSprint
+    postMessage("sprint", "world")
+
+  action returnToSpawn
+    postMessage("spawn", "world")
+    if top(nav).name == "controls"
+      nav = back(nav)
+
+  view
+    main viewport-fit="cover" navigationKey=`${top(nav).id}` navigationBack="close" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "world"
+          column navigationKey=`${e.id}` navigationBar="none" -exact-safe-area="none" position="absolute" inset=0 width="100%" height="100%"
+            canvas surface=world(seed=activeSeed, quality=quality, explore=explore, paused=paused, restart=again) testId="world" data-pointer-lock=(explore and top(nav).name == "world" ? "true" : "false") width="100%" height="100%" position="relative"
+              if explore and touch
+                row testId="hud-bottom" position="absolute" bottom="calc(var(--exact-safe-area-inset-bottom) + 16px)" left="calc(var(--exact-safe-area-inset-left) + 16px)" right="calc(var(--exact-safe-area-inset-right) + 16px)" align-items="end" justify-content="space-between" pointer-events="none"
+                  button action="move" role="slider" aria-label="Move" testId="move" width="5.75rem" height="5.75rem" border-radius="2.875rem" backgroundMaterial="glass" display="flex" align-items="center" justify-content="center" pointer-events="auto"
+                    text "Move" font="-exact-footnote" font-weight=500 color="-exact-label"
+                  column gap=10 align-items="end" pointer-events="auto"
+                    row gap=8
+                      button press=toggleSprint testId="touch-sprint" padding="10px 14px" border-radius=999 backgroundMaterial="glass" background-color=(hud.sprinting ? "AccentColor" : "transparent")
+                        text "Sprint" font="-exact-subheadline" font-weight=500 color=(hud.sprinting ? "AccentColorText" : "-exact-label")
+                      button action="fly" testId="touch-fly" padding="10px 14px" border-radius=999 backgroundMaterial="glass" background-color=(hud.flying ? "AccentColor" : "transparent")
+                        text (hud.flying ? "Flying" : "Fly") font="-exact-subheadline" font-weight=500 color=(hud.flying ? "AccentColorText" : "-exact-label")
+                    row gap=8
+                      if hud.flying or hud.submerged
+                        button action="descend" testId="touch-down" padding="14px 18px" border-radius=999 backgroundMaterial="glass"
+                          text "Down" font="-exact-subheadline" font-weight=600 color="-exact-label"
+                      button action="jump" testId="jump" padding="14px 20px" border-radius=999 background-color="AccentColor"
+                        text (hud.flying ? "Up" : "Jump") font="-exact-subheadline" font-weight=600 color="AccentColorText"
+
+            if hud.seed_label == ""
+              row testId="loading-cover" position="absolute" top="calc(var(--exact-safe-area-inset-top) + 12px)" right="calc(var(--exact-safe-area-inset-right) + 14px)" padding="6px 12px" border-radius=999 backgroundMaterial="glass" pointer-events="none"
+                text "Loading…" font="-exact-caption1" color="-exact-secondary-label"
+
+            if not explore
+              column testId="seed-screen" position="absolute" inset=0 box-sizing="border-box" padding="calc(var(--exact-safe-area-inset-top) + 16px) calc(var(--exact-safe-area-inset-right) + 16px) calc(var(--exact-safe-area-inset-bottom) + 16px) calc(var(--exact-safe-area-inset-left) + 16px)" align-items="center" justify-content="flex-end" pointer-events="none"
+                column width="100%" max-width="24rem" box-sizing="border-box" padding=16 gap=12 border-radius=22 backgroundMaterial="material" pointer-events="auto"
+                  row width="100%" align-items="center" justify-content="space-between" gap=8
+                    text "Voxel World" role="heading" aria-level=1 font="-exact-title3" font-weight=600 color="-exact-label"
+                    button press=randomizeSeed buttonStyle="plain" aria-label="Random seed" testId="seed-random"
+                      image "symbol:refresh"
+
+                  row role="radiogroup" aria-label="World presets" width="100%"
+                    button role="radio" aria-checked=(activeSeed == "sunlit-river") press=pickSeed("sunlit-river") flex=1 testId="preset-river"
+                      text "River"
+                    button role="radio" aria-checked=(activeSeed == "emerald-valley") press=pickSeed("emerald-valley") flex=1 testId="preset-valley"
+                      text "Valley"
+                    button role="radio" aria-checked=(activeSeed == "alpine-fjords") press=pickSeed("alpine-fjords") flex=1 testId="preset-fjords"
+                      text "Fjords"
+                    button role="radio" aria-checked=(activeSeed == "highland-forest") press=pickSeed("highland-forest") flex=1 testId="preset-forest"
+                      text "Forest"
+
+                  row width="100%" gap=8 align-items="center"
+                    input value=seedInput input=setSeedInput submit=applySeed testId="seed-input" aria-label="World seed" placeholder="Enter seed" enterkeyhint="go" flex=1 min-width=0
+                    if seedDirty
+                      button press=applySeed buttonStyle="bordered" testId="seed-preview"
+                        text "Load"
+
+                  button press=startExplore autofocus buttonStyle="filled" testId="play" aria-label="Explore" width="100%"
+                    text "Explore"
+            else
+              column testId="crosshair" position="absolute" inset=0 align-items="center" justify-content="center" pointer-events="none"
+                box width=4 height=4 border-radius=2 background-color="rgba(255,255,255,0.75)"
+
+              row testId="hud-top" position="absolute" top="calc(var(--exact-safe-area-inset-top) + 12px)" left="calc(var(--exact-safe-area-inset-left) + 14px)" right="calc(var(--exact-safe-area-inset-right) + 14px)" gap=8 align-items="center" justify-content="space-between" pointer-events="none"
+                row padding="7px 12px" gap=6 border-radius=999 backgroundMaterial="glass" align-items="center" pointer-events="auto"
+                  text hud.biome testId="hud-biome" font="-exact-subheadline" font-weight=500 color="-exact-label"
+                  text "·" font="-exact-subheadline" color="-exact-tertiary-label"
+                  text modeLabel testId="hud-mode" font="-exact-subheadline" color="-exact-secondary-label"
+
+                row gap=8 align-items="center" glassGroup=8 pointer-events="auto"
+                  button press=openControls buttonStyle=(page.platform == "android" ? "gray" : "glass") testId="sky-drawer-btn" aria-label="World Controls"
+                    image "symbol:adjust"
+                    text hud.time_label
+                  button press=togglePause buttonStyle=(page.platform == "android" ? "gray" : "glass") testId="pause" aria-label=(paused ? "Resume" : "Pause")
+                    image (paused ? "symbol:play" : "symbol:pause")
+
+        if e.name == "controls"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" navigationGrabber="visible" closedby="any" navigationScroll="controls-list" position="absolute" inset=0 margin-left="auto" margin-right="auto" width="min(420px, 100vw)" display="flex" flex-direction="column" testId="panel"
+            header display="flex" align-items="center" justify-content="space-between" padding="calc(var(--exact-safe-area-inset-top) + 8px) 16px 8px 16px"
+              text "World" role="heading"
+              button id="close" press=closeControls buttonStyle="bordered-prominent" aria-label="Done" testId="panel-close"
+                text "Done"
+            list id="controls-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+              section
+                header
+                  text "Sky"
+                row gap=12 align-items="center"
+                  text "Time"
+                  input type="range" min=0 max=24 step=0.05 value=timeDraft input=setTime aria-label="Time of day" testId="time-slider" flex=1 min-width=0
+                  text hud.time_label testId="sheet-time" color="-exact-secondary-label" font-variant-numeric="tabular-nums"
+                row
+                  row role="radiogroup" aria-label="Time of day" flex=1
+                    button role="radio" aria-checked=(hud.time_hours >= 4.5 and hud.time_hours < 9.0) press=setTime(5.85) flex=1 testId="time-dawn"
+                      text "Dawn"
+                    button role="radio" aria-checked=(hud.time_hours >= 9.0 and hud.time_hours < 16.0) press=setTime(12.4) flex=1 testId="time-noon"
+                      text "Noon"
+                    button role="radio" aria-checked=(hud.time_hours >= 16.0 and hud.time_hours < 20.0) press=setTime(17.85) flex=1 testId="time-sunset"
+                      text "Sunset"
+                    button role="radio" aria-checked=(hud.time_hours >= 20.0 or hud.time_hours < 4.5) press=setTime(23.25) flex=1 testId="time-night"
+                      text "Night"
+                row gap=12 align-items="center"
+                  text "Clouds"
+                  input type="range" min=0 max=0.9 step=0.05 value=cloudsDraft input=setClouds aria-label="Cloud coverage" testId="clouds-slider" flex=1 min-width=0
+                row gap=12 align-items="center"
+                  text "Cycle"
+                  row role="radiogroup" aria-label="Day cycle speed" flex=1
+                    button role="radio" aria-checked=(hud.day_speed == 0) press=setSpeed(0) flex=1 testId="speed-0"
+                      text "Off"
+                    button role="radio" aria-checked=(hud.day_speed == 1) press=setSpeed(1) flex=1 testId="speed-1"
+                      text "1×"
+                    button role="radio" aria-checked=(hud.day_speed == 8) press=setSpeed(8) flex=1 testId="speed-8"
+                      text "8×"
+                    button role="radio" aria-checked=(hud.day_speed == 24) press=setSpeed(24) flex=1 testId="speed-24"
+                      text "24×"
+              section
+                header
+                  text "Movement"
+                row gap=12 align-items="center"
+                  text "Mode"
+                  row role="radiogroup" aria-label="Movement mode" flex=1
+                    button role="radio" aria-checked=(not hud.flying) press=setFly(false) flex=1 testId="btn-walk"
+                      text "Walk"
+                    button role="radio" aria-checked=hud.flying press=setFly(true) flex=1 testId="btn-fly"
+                      text "Fly"
+                button press=returnToSpawn testId="btn-spawn"
+                  text "Return to Overlook"
+              section
+                header
+                  text "World"
+                RowText(title=hud.seed_label, detail=hud.biome, value=some(`${hud.x}, ${hud.y}, ${hud.z}`))
+                button press=openSeedExplorer testId="btn-seeds"
+                  text "Change Seed…"

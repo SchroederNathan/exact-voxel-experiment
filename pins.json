@@ -1,0 +1,9 @@
+{
+  "game": "voxel-world",
+  "ticks": {},
+  "saves": {},
+  "hosts": [],
+  "generated": "bun game/prove.mjs voxel-world",
+  "at": "unverified",
+  "help": "First baseline: bun game/prove.mjs voxel-world; changed golden: add --repin. Empty pins fail ordinary proofs."
+}

@@ -1,0 +1,17 @@
+# Render hooks (app.json game.render): custom voxel chunk streaming, 2-cascade
+# sun/moon shadows, physically-based sky, volumetric 3D clouds, and refractive water.
+# ../.shells is generated: `bun exact.mjs shells` writes it, as any bake does.
+[package]
+name = "voxel-world-render"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+workspace = "../.shells"
+
+[dependencies]
+exact-game-render.workspace = true
+exact-gpu.workspace = true
+voxel-world-logic = { path = "../logic" }
+
+[build-dependencies]
+exact-gpu-reflect.workspace = true

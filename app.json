@@ -1,0 +1,25 @@
+{
+  "app": {
+    "name": "Voxel World",
+    "id": "com.exact.voxel-world"
+  },
+  "data": ["pointer-lock"],
+  "game": {
+    "render": {
+      "crate": "voxel-world-render",
+      "hooks": "Passes",
+      "shaders": "shaders::SHADERS",
+      "workers": true
+    }
+  },
+  "gpu": {
+    "shaderRoots": ["render/shaders"],
+    "shaderPreludes": {
+      "voxel": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
+      "sky": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
+      "water": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
+      "clouds_half": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
+      "clouds_post": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"]
+    }
+  }
+}
