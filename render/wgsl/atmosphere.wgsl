@@ -133,54 +133,58 @@ fn eval_physical_sky(dir_in: vec3<f32>, include_discs: bool) -> vec3<f32> {
     let sun_opt = (beta_r * 0.90 + beta_o * 1.15 + beta_m * 0.45) * sun_air;
     let sun_trans = exp(-sun_opt * 1.38);
 
-    // Optical depth along view ray: crisp cerulean zenith -> luminous pale horizon!
-    let view_r = 1.0 - exp(-beta_r * view_air * 0.85);
-    let view_m = 1.0 - exp(-beta_m * view_air * 0.85);
+    // Optical depth along view ray: crisp cerulean zenith -> luminous pale-azure horizon (no muddy beige!).
+    let view_r = 1.0 - exp(-beta_r * view_air * 0.88);
+    let view_m = 1.0 - exp(-beta_m * view_air * 0.78);
 
     let cos_sun = dot(dir, sun_dir);
     let pr = rayleigh_phase(cos_sun);
-    let pm = hg_phase(cos_sun, 0.80) * 0.80 + hg_phase(cos_sun, 0.35) * 0.20;
+    let pm = hg_phase(cos_sun, 0.80) * 0.78 + hg_phase(cos_sun, 0.32) * 0.22;
 
-    // Calibrated daytime Rayleigh + Mie radiance for rich azure skies (zero midday blowout!).
-    let day_scale = 1.65 * sun_vis;
-    var sky = (view_r * (pr * 2.1 + 0.36) + view_m * pm * 1.8) * sun_trans * day_scale;
+    // Calibrated daytime Rayleigh + Mie radiance for rich crisp azure skies!
+    let day_scale = 1.72 * sun_vis;
+    var sky = (view_r * (pr * 2.15 + 0.42) + view_m * pm * 1.65) * sun_trans * day_scale;
 
-    // Deepen zenith azure at midday while keeping airy atmospheric lightness near horizon.
-    let zenith_rich = mix(vec3(1.0), vec3(0.58, 0.80, 1.18), pow(up_y, 0.55) * smoothstep(0.08, 0.40, sun_el));
-    sky *= zenith_rich;
+    // Crisp daytime azure balance: deep cobalt zenith + airy pale-cerulean horizon (removes dusty yellow cast!).
+    let day_clear = smoothstep(0.10, 0.42, sun_el);
+    let zenith_rich = mix(vec3(0.84, 0.94, 1.12), vec3(0.54, 0.78, 1.24), pow(up_y, 0.52));
+    sky *= mix(vec3(1.0), zenith_rich, day_clear);
+
+    // Subtle multi-scattered blue zenith fill during golden hour/twilight so upper sky stays rich & luminous!
+    let twilight = exp(-pow((sun_el - 0.015) / 0.14, 2.0));
+    sky += vec3(0.08, 0.16, 0.34) * (0.35 + 0.65 * pow(up_y, 0.5)) * twilight;
 
     // Warm horizon sunset/sunrise glow belt + opposite Belt of Venus twilight band!
-    let twilight = exp(-pow((sun_el - 0.015) / 0.13, 2.0));
-    let horizon_band = exp(-up_y * 5.8);
-    let toward_sun = pow(max(cos_sun * 0.5 + 0.5, 0.0), 2.8);
-    let sunset_glow = mix(vec3(0.88, 0.30, 0.20), vec3(1.25, 0.62, 0.22), toward_sun);
-    sky += sunset_glow * horizon_band * twilight * (0.45 + 0.95 * toward_sun);
+    let horizon_band = exp(-up_y * 5.2);
+    let toward_sun = pow(max(cos_sun * 0.5 + 0.5, 0.0), 2.6);
+    let sunset_glow = mix(vec3(0.92, 0.34, 0.24), vec3(1.35, 0.68, 0.25), toward_sun);
+    sky += sunset_glow * horizon_band * twilight * (0.42 + 0.95 * toward_sun);
     // Belt of Venus (soft rose-violet band opposite the setting/rising sun).
     let anti_sun = pow(max(-cos_sun * 0.5 + 0.5, 0.0), 2.4);
-    sky += vec3(0.32, 0.14, 0.30) * exp(-up_y * 4.2) * twilight * anti_sun * 0.42;
+    sky += vec3(0.34, 0.16, 0.36) * exp(-up_y * 3.8) * twilight * anti_sun * 0.48;
 
     // Deep velvety starry night sky + focused Moonlit corona!
     let night_factor = 1.0 - smoothstep(-0.10, 0.09, sun_el);
-    let night_zenith = vec3(0.0022, 0.0052, 0.017);
-    let night_horizon = vec3(0.011, 0.020, 0.044);
+    let night_zenith = vec3(0.0028, 0.0062, 0.020);
+    let night_horizon = vec3(0.012, 0.022, 0.048);
     sky += mix(night_horizon, night_zenith, pow(up_y, 0.48)) * night_factor;
 
     // Moon atmospheric scattering & focused silver-blue lunar corona (keeps zenith dark for stars!).
     let moon_vis = smoothstep(-0.08, 0.08, moon_el);
     let cos_moon = dot(dir, moon_dir);
     let moon_halo = hg_phase(cos_moon, 0.84) * 0.22 + hg_phase(cos_moon, 0.38) * 0.055;
-    let moon_scatter = (view_r * 0.045 + view_m * moon_halo * 1.6)
+    let moon_scatter = (view_r * 0.052 + view_m * moon_halo * 1.6)
         * atmos.moon_color_phase.xyz
-        * (0.12 + atmos.moon_dir_int.w * 0.78)
+        * (0.14 + atmos.moon_dir_int.w * 0.78)
         * moon_vis;
     sky += moon_scatter;
 
-    // Below-horizon soft atmospheric haze matching the horizon tint (no harsh tan seam when flying high!).
+    // Below-horizon soft atmospheric haze matching the crisp cerulean/twilight horizon tint!
     if dir.y < 0.0 {
         let down = clamp(-dir.y * 2.4, 0.0, 1.0);
         let cool_haze = mix(
-            vec3(0.008, 0.014, 0.030),
-            vec3(0.24, 0.36, 0.50) * max(sun_vis, 0.12),
+            vec3(0.008, 0.015, 0.032),
+            vec3(0.24, 0.40, 0.58) * max(sun_vis, 0.12),
             smoothstep(-0.06, 0.25, sun_el),
         );
         sky = mix(sky, cool_haze, down * 0.65);
@@ -384,14 +388,14 @@ fn sample_cloud_density(p: vec3<f32>, detailed: bool) -> f32 {
     return base_d;
 }
 
-/// Fast projected cloud shadow attenuation on terrain and water (0.40 = under thick cloud, 1.0 = clear sky).
+/// Fast projected cloud shadow attenuation on terrain and water (0.50 = under thick cloud, 1.0 = clear sky).
 fn cloud_shadow_at(world_pos: vec3<f32>) -> f32 {
     let light_dir = normalize(atmos.shadow_dir_blend.xyz);
-    if light_dir.y < 0.04 || atmos.cloud_params.y <= 0.01 {
+    if light_dir.y < 0.05 || atmos.cloud_params.y <= 0.01 {
         return 1.0;
     }
-    let plane_y = atmos.cloud_params.z + 48.0;
-    let t = max((plane_y - world_pos.y) / max(light_dir.y, 0.12), 0.0);
+    let plane_y = atmos.cloud_params.z + 42.0;
+    let t = max((plane_y - world_pos.y) / max(light_dir.y, 0.16), 0.0);
     let hit = world_pos + light_dir * min(t, 1200.0);
     let wind = vec2(atmos.cloud_params.x * 2.0, atmos.cloud_params.x * 0.75);
     let p_xz = hit.xz + wind;
@@ -402,25 +406,59 @@ fn cloud_shadow_at(world_pos: vec3<f32>) -> f32 {
     let uv = p_xz * 0.0068 + warp * 0.48;
     let cov = vnoise2(uv) * 0.62 + vnoise2(uv * 2.15 + vec2(11.3, -7.9)) * 0.38;
     let threshold = mix(0.75, 0.28, clamp(atmos.cloud_params.y, 0.0, 0.95));
-    let d = smoothstep(threshold + 0.04, threshold + 0.26, cov);
-    let fade = smoothstep(0.04, 0.22, light_dir.y);
-    return mix(1.0, 0.40, d * fade);
+    let d = smoothstep(threshold + 0.05, threshold + 0.28, cov);
+    let fade = smoothstep(0.05, 0.24, light_dir.y);
+    return mix(1.0, 0.50, d * fade);
 }
 
-/// Seamless physical aerial perspective tuned for long 300–400m vistas!
+/// Fast 2D cloud sky-dome sample along a reflected ray (for water reflections of overhead clouds!).
+fn sample_cloud_reflection(world_pos: vec3<f32>, refl_dir: vec3<f32>) -> f32 {
+    if refl_dir.y <= 0.04 || atmos.cloud_params.y <= 0.01 {
+        return 0.0;
+    }
+    let plane_y = atmos.cloud_params.z + 36.0;
+    let t = min(max((plane_y - world_pos.y) / max(refl_dir.y, 0.08), 0.0), 1400.0);
+    let hit = world_pos + refl_dir * t;
+    let wind = vec2(atmos.cloud_params.x * 2.0, atmos.cloud_params.x * 0.75);
+    let p_xz = hit.xz + wind;
+    let warp = vec2(
+        vnoise2(p_xz * 0.0034 + vec2(3.7, -8.1)),
+        vnoise2(p_xz * 0.0034 + vec2(-5.2, 6.4)),
+    ) - 0.5;
+    let uv = p_xz * 0.0068 + warp * 0.48;
+    let cov = vnoise2(uv) * 0.62 + vnoise2(uv * 2.15 + vec2(11.3, -7.9)) * 0.38;
+    let threshold = mix(0.75, 0.28, clamp(atmos.cloud_params.y, 0.0, 0.95));
+    let raw = smoothstep(threshold, threshold + 0.24, cov);
+    let fade = smoothstep(1400.0, 480.0, t) * smoothstep(0.04, 0.16, refl_dir.y);
+    return raw * fade;
+}
+
+/// Physically-inspired Rayleigh blue aerial perspective + Mie warm sun-aligned in-scattering!
 fn apply_aerial_perspective(color: vec3<f32>, world_pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let view_vec = world_pos - frame.camera_alpha.xyz;
     let ray_dir = view_vec / max(dist, 0.001);
     let fog_start = atmos.fog_params.x;
     let fog_end = atmos.fog_params.y;
-    // Keep foreground & mid-range crisp; softly veil distant 250–380m mountains into the horizon sky.
-    let height_factor = exp(-max(world_pos.y - 36.0, 0.0) * 0.024);
-    let aerial = 1.0 - exp(-max(dist - 85.0, 0.0) * (0.00032 + 0.00042 * height_factor));
+
+    // Gentle valley mist near water + crisp Rayleigh depth haze on distant alpine ranges!
+    let valley_mist = exp(-max(world_pos.y - 38.0, 0.0) * 0.032);
+    let aerial = 1.0 - exp(-max(dist - 65.0, 0.0) * (0.00042 + 0.00055 * valley_mist));
     let horizon_blend = smoothstep(fog_start, fog_end, dist);
     let factor = clamp(max(aerial, horizon_blend * 0.97), 0.0, 0.97);
     if factor <= 0.002 {
         return color;
     }
-    let sky_haze = eval_physical_sky(vec3(ray_dir.x, max(ray_dir.y, 0.02), ray_dir.z), false);
+
+    var sky_haze = eval_physical_sky(vec3(ray_dir.x, max(ray_dir.y, 0.025), ray_dir.z), false);
+    // Sun-aligned Mie forward scattering: golden atmospheric glow looking toward low sun,
+    // crisp atmospheric blue depth looking across/away from sun!
+    let sun_dir = normalize(atmos.sun_dir_int.xyz);
+    let sun_int = atmos.sun_dir_int.w;
+    if sun_int > 0.01 {
+        let cos_s = max(dot(ray_dir, sun_dir), 0.0);
+        let mie_glow = pow(cos_s, 5.0) * 0.42 + pow(cos_s, 18.0) * 0.35;
+        let low_sun = smoothstep(0.55, 0.05, max(sun_dir.y, 0.0));
+        sky_haze += atmos.sun_color_time.xyz * (sun_int * mie_glow * (0.14 + 0.45 * low_sun));
+    }
     return mix(color, sky_haze, factor);
 }

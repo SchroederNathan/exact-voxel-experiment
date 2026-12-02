@@ -123,6 +123,8 @@ struct GpuState {
     voxel_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    butterfly_pipeline: wgpu::RenderPipeline,
+    mote_pipeline: wgpu::RenderPipeline,
     clouds_half_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
 }
@@ -173,9 +175,9 @@ impl Default for Passes {
 #[inline]
 fn desired_lod_for(d2_col: i32, detail_level: u32) -> u8 {
     let (lod0_r, lod1_r) = match detail_level {
-        0 => (5, 9),
-        1 => (7, 11),
-        _ => (9, 14),
+        0 => (4, 9),
+        1 => (5, 11),
+        _ => (6, 14),
     };
     if d2_col <= lod0_r * lod0_r {
         0
@@ -487,13 +489,25 @@ impl Passes {
         let (m1, texel1) = build_shadow_matrix(c1_center, caster_dir, c1_radius, 340.0, shadow_res);
         self.cascade_mats = [m0, m1];
 
-        // Precompute sky ambient & horizon tint once per frame on CPU (saves millions of GPU fragment ops!).
-        let sky_top = eval_physical_sky_cpu(Vec3::new(0.0, 0.88, 0.15).normalize(), &sky);
+        // Precompute cosine-weighted upper-hemisphere sky irradiance + horizon band on CPU!
+        // Integrating zenith + 4 mid-elevation (45 deg) samples gives physically balanced sky fill
+        // with rich cool-azure shadow tones at dawn, morning, midday, sunset, and night.
+        let zenith = eval_physical_sky_cpu(Vec3::new(0.0, 0.96, 0.12).normalize(), &sky);
+        let mid_ring = (eval_physical_sky_cpu(Vec3::new(0.7, 0.68, 0.0).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(-0.7, 0.68, 0.0).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(0.0, 0.68, 0.7).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(0.0, 0.68, -0.7).normalize(), &sky))
+            * 0.25;
         let sky_hor = (eval_physical_sky_cpu(Vec3::new(1.0, 0.14, 0.0).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(-1.0, 0.14, 0.0).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(0.0, 0.14, 1.0).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(0.0, 0.14, -1.0).normalize(), &sky))
             * 0.25;
+        // Overcast/cumulus clouds scatter a small fraction of sunlight across the upper dome.
+        let cloud_bounce = sky.sun_color * (sky.sun_intensity * sky.cloud_coverage * 0.035);
+        let sky_top = zenith * 0.62 + mid_ring * 0.38 + cloud_bounce;
+        let night_blend = 1.0 - smoothstep_f32(-0.08, 0.10, sky.sun_dir.y);
+        let day_blend = smoothstep_f32(-0.06, 0.22, sky.sun_dir.y);
 
         let fog_end = ((self.view_radius as f32) * SIDE as f32 - 8.0).max(160.0);
         let fog_start = fog_end * 0.78;
@@ -526,8 +540,8 @@ impl Passes {
                 view.capacity.0 as f32,
                 view.capacity.1 as f32,
             ],
-            sky_ambient: [sky_top.x, sky_top.y, sky_top.z, 0.0],
-            sky_horizon: [sky_hor.x, sky_hor.y, sky_hor.z, 0.0],
+            sky_ambient: [sky_top.x, sky_top.y, sky_top.z, night_blend],
+            sky_horizon: [sky_hor.x, sky_hor.y, sky_hor.z, day_blend],
             fog_params: [fog_start, fog_end, 0.0, 0.0],
         };
 
@@ -761,53 +775,69 @@ impl Hooks for Passes {
                 }
             }
         }
-        if !any {
-            return Ok(());
+        if any {
+            let water_bind = state.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("voxel water bind"),
+                layout: &state.water_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: state.atmos_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&state.shadow_array_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&state.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(scene.color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(scene.depth),
+                    },
+                ],
+            });
+
+            pass.set_pipeline(&state.water_pipeline);
+            pass.set_bind_group(0, &state.frame_bind, &[]);
+            pass.set_bind_group(1, &water_bind, &[]);
+
+            for arena in &mut self.water_arenas.list {
+                if arena.visible.is_empty() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, arena.buffer.slice(..));
+                pass.set_index_buffer(arena.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                for draw in arena.visible.drain(..) {
+                    draw.issue(pass);
+                    self.work.draws += 1;
+                    self.work.triangles += u64::from(draw.count / 3);
+                }
+            }
         }
 
-        let water_bind = state.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("voxel water bind"),
-            layout: &state.water_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: state.atmos_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&state.shadow_array_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&state.shadow_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(scene.color),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(scene.depth),
-                },
-            ],
-        });
-
-        pass.set_pipeline(&state.water_pipeline);
+        // Ambient wilderness life (depth-tested against opaque terrain + water, blended cleanly over sky too!):
+        // 1. Tiny articulated flapping butterflies (96 instances × 4 wing triangles)
+        pass.set_pipeline(&state.butterfly_pipeline);
         pass.set_bind_group(0, &state.frame_bind, &[]);
-        pass.set_bind_group(1, &water_bind, &[]);
+        pass.set_bind_group(1, &state.sky_bind, &[]);
+        pass.draw(0..12, 0..96);
+        self.work.draws += 1;
+        self.work.triangles += 96 * 4;
 
-        for arena in &mut self.water_arenas.list {
-            if arena.visible.is_empty() {
-                continue;
-            }
-            pass.set_vertex_buffer(0, arena.buffer.slice(..));
-            pass.set_index_buffer(arena.buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for draw in arena.visible.drain(..) {
-                draw.issue(pass);
-                self.work.draws += 1;
-                self.work.triangles += u64::from(draw.count / 3);
-            }
-        }
+        // 2. Sunlit floating dust motes / meadow pollen & pulsing twilight/night fireflies (360 instances × 2 tris)
+        pass.set_pipeline(&state.mote_pipeline);
+        pass.set_bind_group(0, &state.frame_bind, &[]);
+        pass.set_bind_group(1, &state.sky_bind, &[]);
+        pass.draw(0..6, 0..360);
+        self.work.draws += 1;
+        self.work.triangles += 360 * 2;
+
         Ok(())
     }
 
@@ -982,42 +1012,45 @@ fn eval_physical_sky_cpu(dir_in: Vec3, sky: &SkyState) -> Vec3 {
     let sun_opt = (beta_r * 0.90 + beta_o * 1.15 + beta_m * 0.45) * sun_air;
     let sun_trans = exp_vec3(-sun_opt * 1.38);
 
-    let view_r = Vec3::ONE - exp_vec3(-beta_r * view_air * 0.85);
-    let view_m = Vec3::ONE - exp_vec3(-beta_m * view_air * 0.85);
+    let view_r = Vec3::ONE - exp_vec3(-beta_r * view_air * 0.88);
+    let view_m = Vec3::ONE - exp_vec3(-beta_m * view_air * 0.78);
 
     let cos_sun = dir.dot(sun_dir);
     let pr = rayleigh_phase_cpu(cos_sun);
-    let pm = hg_phase_cpu(cos_sun, 0.80) * 0.80 + hg_phase_cpu(cos_sun, 0.35) * 0.20;
+    let pm = hg_phase_cpu(cos_sun, 0.80) * 0.78 + hg_phase_cpu(cos_sun, 0.32) * 0.22;
 
-    let day_scale = 1.65 * sun_vis;
-    let mut col = (view_r * (pr * 2.1 + 0.36) + view_m * pm * 1.8) * sun_trans * day_scale;
+    let day_scale = 1.72 * sun_vis;
+    let mut col = (view_r * (pr * 2.15 + 0.42) + view_m * pm * 1.65) * sun_trans * day_scale;
 
-    let zenith_rich = Vec3::ONE.lerp(
-        Vec3::new(0.58, 0.80, 1.18),
-        up_y.powf(0.55) * smoothstep_f32(0.08, 0.40, sun_el),
+    let day_clear = smoothstep_f32(0.10, 0.42, sun_el);
+    let zenith_rich = Vec3::new(0.84, 0.94, 1.12).lerp(
+        Vec3::new(0.54, 0.78, 1.24),
+        up_y.powf(0.52),
     );
-    col *= zenith_rich;
+    col *= Vec3::ONE.lerp(zenith_rich, day_clear);
 
-    let twilight = (-((sun_el - 0.015) / 0.13).powi(2)).exp();
-    let horizon_band = (-up_y * 5.8).exp();
-    let toward_sun = (cos_sun * 0.5 + 0.5).max(0.0).powf(2.8);
-    let sunset_glow = Vec3::new(0.88, 0.30, 0.20).lerp(Vec3::new(1.25, 0.62, 0.22), toward_sun);
-    col += sunset_glow * horizon_band * twilight * (0.45 + 0.95 * toward_sun);
+    let twilight = (-((sun_el - 0.015) / 0.14).powi(2)).exp();
+    col += Vec3::new(0.08, 0.16, 0.34) * (0.35 + 0.65 * up_y.powf(0.5)) * twilight;
+
+    let horizon_band = (-up_y * 5.2).exp();
+    let toward_sun = (cos_sun * 0.5 + 0.5).max(0.0).powf(2.6);
+    let sunset_glow = Vec3::new(0.92, 0.34, 0.24).lerp(Vec3::new(1.35, 0.68, 0.25), toward_sun);
+    col += sunset_glow * horizon_band * twilight * (0.42 + 0.95 * toward_sun);
 
     let anti_sun = (-cos_sun * 0.5 + 0.5).max(0.0).powf(2.4);
-    col += Vec3::new(0.32, 0.14, 0.30) * (-up_y * 4.2).exp() * twilight * anti_sun * 0.42;
+    col += Vec3::new(0.34, 0.16, 0.36) * (-up_y * 3.8).exp() * twilight * anti_sun * 0.48;
 
     let night_factor = 1.0 - smoothstep_f32(-0.10, 0.09, sun_el);
-    let night_zenith = Vec3::new(0.0022, 0.0052, 0.017);
-    let night_horizon = Vec3::new(0.011, 0.020, 0.044);
+    let night_zenith = Vec3::new(0.0028, 0.0062, 0.020);
+    let night_horizon = Vec3::new(0.012, 0.022, 0.048);
     col += night_horizon.lerp(night_zenith, up_y.powf(0.48)) * night_factor;
 
     let moon_vis = smoothstep_f32(-0.08, 0.08, moon_el);
     let cos_moon = dir.dot(moon_dir);
     let moon_halo = hg_phase_cpu(cos_moon, 0.84) * 0.22 + hg_phase_cpu(cos_moon, 0.38) * 0.055;
-    let moon_scatter = (view_r * 0.045 + view_m * moon_halo * 1.6)
+    let moon_scatter = (view_r * 0.052 + view_m * moon_halo * 1.6)
         * sky.moon_color
-        * (0.12 + sky.moon_intensity * 0.78)
+        * (0.14 + sky.moon_intensity * 0.78)
         * moon_vis;
     col += moon_scatter;
 
@@ -1325,6 +1358,7 @@ fn build_gpu_state(
     let voxel_mod = device.create_shader_module(shaders::voxel::module());
     let sky_mod = device.create_shader_module(shaders::sky::module());
     let water_mod = device.create_shader_module(shaders::water::module());
+    let ambient_mod = device.create_shader_module(shaders::ambient_life::module());
     let clouds_half_mod = device.create_shader_module(shaders::clouds_half::module());
     let post_mod = device.create_shader_module(shaders::clouds_post::module());
 
@@ -1505,6 +1539,83 @@ fn build_gpu_state(
         cache: None,
     });
 
+    // 4b. Ambient Wilderness Life pipelines (reuses sky_pl: group 0 = frame, group 1 = atmos!)
+    let butterfly_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("voxel ambient butterflies pipeline"),
+        layout: Some(&sky_pl),
+        vertex: wgpu::VertexState {
+            module: &ambient_mod,
+            entry_point: Some(shaders::ambient_life::entry::BUTTERFLY_VS),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &ambient_mod,
+            entry_point: Some(shaders::ambient_life::entry::BUTTERFLY_FS),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: view.color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: view.depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: view.sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let mote_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("voxel ambient motes & fireflies pipeline"),
+        layout: Some(&sky_pl),
+        vertex: wgpu::VertexState {
+            module: &ambient_mod,
+            entry_point: Some(shaders::ambient_life::entry::MOTE_VS),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &ambient_mod,
+            entry_point: Some(shaders::ambient_life::entry::MOTE_FS),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: view.color_format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: view.depth_format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: view.sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
     // 5a. Half-Resolution Volumetric 3D Clouds pipeline (Rgba16Float target)
     let clouds_half_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("voxel clouds half layout"),
@@ -1594,6 +1705,8 @@ fn build_gpu_state(
         voxel_pipeline,
         sky_pipeline,
         water_pipeline,
+        butterfly_pipeline,
+        mote_pipeline,
         clouds_half_pipeline,
         post_pipeline,
     }

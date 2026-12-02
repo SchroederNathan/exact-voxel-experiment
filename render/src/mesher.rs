@@ -33,14 +33,14 @@ impl VoxelVertex {
         block_id: u8,
         ao: u8,
         tint: u8,
-        emissive: bool,
+        wind_sway: bool,
         variant: u8,
     ) -> Self {
         let packed = (normal_idx & 7)
             | ((u32::from(block_id) & 63) << 3)
             | ((u32::from(ao) & 3) << 9)
             | ((u32::from(tint) & 255) << 11)
-            | (u32::from(emissive) << 19)
+            | (u32::from(wind_sway) << 19)
             | ((u32::from(variant) & 15) << 20);
         Self { pos, packed }
     }
@@ -378,7 +378,8 @@ fn greedy_face_column(
     }
 }
 
-/// Emit sculpted micro-voxel flora for wildflowers, riverside reeds, and meadow tall grass.
+/// Emit sculpted, wind-swaying micro-voxel flora: billowing meadow grass tufts, spreading woodland
+/// ferns, organic leafy shrubs with occasional wild berries, multi-bloom wildflowers, and cattail reeds.
 fn emit_flora_column(
     col: &PaddedColumn,
     ox: i32,
@@ -402,91 +403,419 @@ fn emit_flora_column(
                 let fx = wx as f32;
                 let fy = wy as f32;
                 let fz = wz as f32;
-                let hash = ((wx as u32).wrapping_mul(374_761_393)
-                    ^ (wz as u32).wrapping_mul(668_265_263)
-                    ^ (wy as u32).wrapping_mul(2_246_822_519))
-                    >> 16;
+                let hash = (wx as u32)
+                    .wrapping_mul(374_761_393)
+                    .wrapping_add((wz as u32).wrapping_mul(668_265_263))
+                    ^ (wy as u32).wrapping_mul(2_246_822_519);
+                let h = hash ^ (hash >> 15);
 
                 match block {
-                    Block::MeadowFlower => {
-                        let variant = (hash & 3) as u8;
-                        let ox_f = 0.28 + ((hash >> 2) & 7) as f32 * 0.055;
-                        let oz_f = 0.28 + ((hash >> 5) & 7) as f32 * 0.055;
-                        let stem_h = 0.24 + ((hash >> 8) & 3) as f32 * 0.05;
-                        push_box(
-                            verts,
-                            indices,
-                            [fx + ox_f - 0.04, fy, fz + oz_f - 0.04],
-                            [fx + ox_f + 0.04, fy + stem_h, fz + oz_f + 0.04],
-                            Block::LushGrass.id(),
-                            2,
-                            tint,
-                            false,
-                            0,
-                        );
-                        push_box(
-                            verts,
-                            indices,
-                            [fx + ox_f - 0.11, fy + stem_h, fz + oz_f - 0.11],
-                            [fx + ox_f + 0.11, fy + stem_h + 0.14, fz + oz_f + 0.11],
-                            Block::MeadowFlower.id(),
-                            3,
-                            tint,
-                            false,
-                            variant,
-                        );
-                    }
-                    Block::Reeds => {
-                        for (k, (rx, rz, rh)) in [
-                            (0.22_f32, 0.26_f32, 1.05_f32),
-                            (0.68, 0.30, 1.32),
-                            (0.44, 0.72, 0.88),
-                            (0.74, 0.68, 1.12),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let jitter = (((hash >> (k * 2)) & 3) as f32 - 1.5) * 0.04;
-                            push_box(
+                    Block::TallGrass => {
+                        // 5-6 layered tapered blades (mix of soft short low blades & taller leaning blades)
+                        // with gentle root AO (2 -> 3) so tufts blend seamlessly into the smooth turf!
+                        let blades: [(f32, f32, f32, f32, f32, f32); 6] = [
+                            (0.22, 0.24, 0.36, -0.11, -0.07, 0.042),
+                            (0.74, 0.24, 0.44, 0.11, -0.06, 0.044),
+                            (0.48, 0.48, 0.50, 0.04, 0.10, 0.044),
+                            (0.24, 0.74, 0.30, -0.10, 0.10, 0.040),
+                            (0.72, 0.72, 0.24, 0.08, 0.09, 0.038),
+                            (0.46, 0.20, 0.22, -0.03, -0.08, 0.036),
+                        ];
+                        let count = if (h & 3) == 0 { 6 } else { 5 };
+                        for (k, &(gx, gz, gh, lx_f, lz_f, bw)) in blades.iter().take(count).enumerate() {
+                            let jx = (((h >> ((k * 3) & 15)) & 7) as f32 - 3.5) * 0.024;
+                            let jz = (((h >> (((k * 3) + 11) & 15)) & 7) as f32 - 3.5) * 0.024;
+                            let h_var = (((h >> (((k * 2) + 20) & 24)) & 3) as f32 - 1.5) * 0.05;
+                            let height = (gh + h_var).clamp(0.17, 0.58);
+                            push_tapered_blade(
                                 verts,
                                 indices,
-                                [fx + rx - 0.055 + jitter, fy, fz + rz - 0.055],
-                                [fx + rx + 0.055 + jitter, fy + rh, fz + rz + 0.055],
-                                Block::Reeds.id(),
+                                [fx + (gx + jx).clamp(0.08, 0.92), fy, fz + (gz + jz).clamp(0.08, 0.92)],
+                                bw,
+                                0.005,
+                                height,
+                                [lx_f + jx * 0.4, lz_f + jz * 0.4],
+                                Block::TallGrass.id(),
                                 2,
+                                3,
                                 tint,
-                                false,
                                 0,
                             );
                         }
                     }
-                    Block::TallGrass => {
-                        for (k, (gx, gz, gh)) in [
-                            (0.28_f32, 0.32_f32, 0.28_f32),
-                            (0.66, 0.38, 0.36),
-                            (0.46, 0.70, 0.24),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let jitter = (((hash >> (k * 2)) & 3) as f32 - 1.5) * 0.05;
-                            push_box(
+                    Block::Fern => {
+                        // Spreading woodland fern rosette: 5 arching outer fronds + 1 central shoot.
+                        let fronds: [(f32, f32, f32, f32); 5] = [
+                            (0.28, 0.06, 0.38, 0.056),
+                            (-0.26, 0.10, 0.36, 0.056),
+                            (0.05, 0.29, 0.41, 0.058),
+                            (-0.08, -0.27, 0.35, 0.054),
+                            (0.21, -0.22, 0.33, 0.052),
+                        ];
+                        let cx = fx + 0.50 + (((h & 7) as f32 - 3.5) * 0.022);
+                        let cz = fz + 0.50 + ((((h >> 3) & 7) as f32 - 3.5) * 0.022);
+                        let rot_s = if ((h >> 6) & 1) == 0 { 1.0_f32 } else { -1.0_f32 };
+                        for (k, &(dx, dz, fh, bw)) in fronds.iter().enumerate() {
+                            let h_jit = (((h >> (k * 2 + 8)) & 3) as f32 - 1.5) * 0.045;
+                            push_tapered_blade(
                                 verts,
                                 indices,
-                                [fx + gx - 0.032 + jitter, fy, fz + gz - 0.032],
-                                [fx + gx + 0.032 + jitter, fy + gh, fz + gz + 0.032],
-                                Block::TallGrass.id(),
+                                [cx + dx * 0.18 * rot_s, fy, cz + dz * 0.18],
+                                bw,
+                                0.016,
+                                (fh + h_jit).clamp(0.26, 0.48),
+                                [dx * rot_s, dz],
+                                Block::Fern.id(),
                                 2,
+                                3,
                                 tint,
-                                false,
                                 0,
                             );
+                        }
+                        // Inner upright young frond
+                        push_tapered_blade(
+                            verts,
+                            indices,
+                            [cx, fy, cz],
+                            0.045,
+                            0.010,
+                            0.28,
+                            [0.03 * rot_s, -0.02],
+                            Block::Fern.id(),
+                            2,
+                            3,
+                            tint,
+                            0,
+                        );
+                    }
+                    Block::Shrub => {
+                        // Multi-tier sculpted organic woodland/meadow bush + occasional wild berries!
+                        let jx = (((h & 7) as f32) - 3.5) * 0.02;
+                        let jz = ((((h >> 3) & 7) as f32) - 3.5) * 0.02;
+                        let h_scale = 0.88 + (((h >> 6) & 3) as f32) * 0.09;
+                        let cx = fx + 0.50 + jx;
+                        let cz = fz + 0.50 + jz;
+
+                        // Lower grounded bush core
+                        push_sway_box(
+                            verts,
+                            indices,
+                            [cx - 0.36, fy, cz - 0.34],
+                            [cx + 0.36, fy + 0.42 * h_scale, cz + 0.34],
+                            Block::Shrub.id(),
+                            1,
+                            2,
+                            tint,
+                            false,
+                            true,
+                            0,
+                        );
+                        // Asymmetrical upper crown lobe
+                        let ox1 = if ((h >> 8) & 1) == 0 { 0.10 } else { -0.10 };
+                        let oz1 = if ((h >> 9) & 1) == 0 { 0.08 } else { -0.08 };
+                        push_sway_box(
+                            verts,
+                            indices,
+                            [cx + ox1 - 0.25, fy + 0.26 * h_scale, cz + oz1 - 0.25],
+                            [cx + ox1 + 0.25, fy + 0.62 * h_scale, cz + oz1 + 0.25],
+                            Block::Shrub.id(),
+                            2,
+                            3,
+                            tint,
+                            true,
+                            true,
+                            0,
+                        );
+                        // Secondary side shoulder lobe
+                        push_sway_box(
+                            verts,
+                            indices,
+                            [cx - ox1 * 1.4 - 0.20, fy + 0.10 * h_scale, cz - oz1 * 1.3 - 0.20],
+                            [cx - ox1 * 1.4 + 0.20, fy + 0.48 * h_scale, cz - oz1 * 1.3 + 0.20],
+                            Block::Shrub.id(),
+                            2,
+                            3,
+                            tint,
+                            false,
+                            true,
+                            0,
+                        );
+                        // Wild berry accents (~55% of shrubs get ruby red or wild blueberry clusters)
+                        if ((h >> 10) & 7) < 4 {
+                            let berry_v = if ((h >> 13) & 1) == 0 { 1u8 } else { 2u8 };
+                            let spots: [(f32, f32, f32); 3] = [
+                                (cx + ox1 + 0.21, fy + 0.46 * h_scale, cz + oz1 + 0.06),
+                                (cx - 0.33, fy + 0.30 * h_scale, cz + 0.14),
+                                (cx + 0.08, fy + 0.59 * h_scale, cz - 0.16),
+                            ];
+                            for (bx, by, bz) in spots {
+                                push_sway_box(
+                                    verts,
+                                    indices,
+                                    [bx - 0.045, by - 0.045, bz - 0.045],
+                                    [bx + 0.045, by + 0.045, bz + 0.045],
+                                    Block::Shrub.id(),
+                                    3,
+                                    3,
+                                    tint,
+                                    true,
+                                    true,
+                                    berry_v,
+                                );
+                            }
+                        }
+                    }
+                    Block::MeadowFlower => {
+                        // Cluster of 2 wildflowers (6 harmonious meadow hues) nestled among 2 grass blades!
+                        let variant = (h % 6) as u8;
+                        let variant2 = if ((h >> 16) & 3) == 0 { (variant + 1) % 6 } else { variant };
+                        let ox_f = 0.28 + ((h >> 3) & 7) as f32 * 0.045;
+                        let oz_f = 0.28 + ((h >> 6) & 7) as f32 * 0.045;
+                        let stem_h = 0.30 + ((h >> 9) & 3) as f32 * 0.045;
+                        let lean_x = (((h >> 11) & 3) as f32 - 1.5) * 0.035;
+                        let lean_z = (((h >> 13) & 3) as f32 - 1.5) * 0.035;
+
+                        // Hero stem + fuller sculpted blossom (sways in lockstep with stem tip)
+                        push_tapered_blade(
+                            verts,
+                            indices,
+                            [fx + ox_f, fy, fz + oz_f],
+                            0.028,
+                            0.018,
+                            stem_h,
+                            [lean_x, lean_z],
+                            Block::TallGrass.id(),
+                            1,
+                            2,
+                            tint,
+                            0,
+                        );
+                        let bx = fx + ox_f + lean_x;
+                        let bz = fz + oz_f + lean_z;
+                        push_sway_box(
+                            verts,
+                            indices,
+                            [bx - 0.085, fy + stem_h - 0.01, bz - 0.085],
+                            [bx + 0.085, fy + stem_h + 0.095, bz + 0.085],
+                            Block::MeadowFlower.id(),
+                            3,
+                            3,
+                            tint,
+                            true,
+                            true,
+                            variant,
+                        );
+
+                        // Companion smaller flower bud
+                        let ox2 = (1.0 - ox_f).clamp(0.18, 0.82);
+                        let oz2 = (oz_f + 0.24).clamp(0.18, 0.84);
+                        let stem_h2 = stem_h * 0.76;
+                        push_tapered_blade(
+                            verts,
+                            indices,
+                            [fx + ox2, fy, fz + oz2],
+                            0.024,
+                            0.015,
+                            stem_h2,
+                            [-lean_x * 0.8, lean_z * 0.8],
+                            Block::TallGrass.id(),
+                            1,
+                            2,
+                            tint,
+                            0,
+                        );
+                        let bx2 = fx + ox2 - lean_x * 0.8;
+                        let bz2 = fz + oz2 + lean_z * 0.8;
+                        push_sway_box(
+                            verts,
+                            indices,
+                            [bx2 - 0.068, fy + stem_h2 - 0.01, bz2 - 0.068],
+                            [bx2 + 0.068, fy + stem_h2 + 0.08, bz2 + 0.068],
+                            Block::MeadowFlower.id(),
+                            3,
+                            3,
+                            tint,
+                            true,
+                            true,
+                            variant2,
+                        );
+
+                        // 2 grounding grass blades beside the blossoms
+                        push_tapered_blade(
+                            verts,
+                            indices,
+                            [fx + 0.24, fy, fz + 0.72],
+                            0.038,
+                            0.005,
+                            0.27,
+                            [-0.08, 0.07],
+                            Block::TallGrass.id(),
+                            2,
+                            3,
+                            tint,
+                            0,
+                        );
+                        push_tapered_blade(
+                            verts,
+                            indices,
+                            [fx + 0.74, fy, fz + 0.28],
+                            0.038,
+                            0.005,
+                            0.30,
+                            [0.08, -0.07],
+                            Block::TallGrass.id(),
+                            2,
+                            3,
+                            tint,
+                            0,
+                        );
+                    }
+                    Block::Reeds => {
+                        // Tall riverside reeds with swaying tapered stalks + velvety brown cattails!
+                        let stalks: [(f32, f32, f32, f32, f32, bool); 4] = [
+                            (0.22, 0.26, 1.12, -0.07, -0.05, false),
+                            (0.68, 0.28, 1.44, 0.08, -0.06, true),
+                            (0.42, 0.72, 0.96, -0.05, 0.08, false),
+                            (0.74, 0.68, 1.28, 0.06, 0.07, true),
+                        ];
+                        for (k, &(rx, rz, rh, lx_r, lz_r, has_cattail)) in stalks.iter().enumerate() {
+                            let jx = (((h >> (k * 3)) & 7) as f32 - 3.5) * 0.018;
+                            let jz = (((h >> (k * 3 + 12)) & 7) as f32 - 3.5) * 0.018;
+                            let h_var = (((h >> (k * 2 + 24)) & 3) as f32 - 1.5) * 0.08;
+                            let height = (rh + h_var).clamp(0.82, 1.56);
+                            let sx = fx + (rx + jx).clamp(0.12, 0.88);
+                            let sz = fz + (rz + jz).clamp(0.12, 0.88);
+
+                            push_tapered_blade(
+                                verts,
+                                indices,
+                                [sx, fy, sz],
+                                0.044,
+                                0.012,
+                                height,
+                                [lx_r, lz_r],
+                                Block::Reeds.id(),
+                                2,
+                                3,
+                                tint,
+                                0,
+                            );
+
+                            if has_cattail && ((h >> (k + 19)) & 1) == 0 {
+                                let cx_t = sx + lx_r * 0.84;
+                                let cz_t = sz + lz_r * 0.84;
+                                let cy_top = fy + height - 0.08;
+                                push_sway_box(
+                                    verts,
+                                    indices,
+                                    [cx_t - 0.046, cy_top - 0.24, cz_t - 0.046],
+                                    [cx_t + 0.046, cy_top, cz_t + 0.046],
+                                    Block::Reeds.id(),
+                                    2,
+                                    3,
+                                    tint,
+                                    true,
+                                    true,
+                                    1, // velvety brown cattail head!
+                                );
+                            }
                         }
                     }
                     _ => {}
                 }
             }
         }
+    }
+}
+
+/// Emit a 4-sided gently leaning, tapered botanical blade (8 triangles, grounded root, swaying tip).
+#[allow(clippy::too_many_arguments)]
+fn push_tapered_blade(
+    verts: &mut Vec<VoxelVertex>,
+    indices: &mut Vec<u32>,
+    base: [f32; 3],
+    half_w_base: f32,
+    half_w_tip: f32,
+    height: f32,
+    lean: [f32; 2],
+    block_id: u8,
+    ao_base: u8,
+    ao_tip: u8,
+    tint: u8,
+    variant: u8,
+) {
+    let [bx, y0, bz] = base;
+    let y1 = y0 + height;
+    let tx = bx + lean[0];
+    let tz = bz + lean[1];
+
+    let bx0 = bx - half_w_base;
+    let bx1 = bx + half_w_base;
+    let bz0 = bz - half_w_base;
+    let bz1 = bz + half_w_base;
+
+    let tx0 = tx - half_w_tip;
+    let tx1 = tx + half_w_tip;
+    let tz0 = tz - half_w_tip;
+    let tz1 = tz + half_w_tip;
+
+    let sides: [(u32, [[f32; 3]; 4]); 4] = [
+        (0, [[bx1, y0, bz1], [bx1, y0, bz0], [tx1, y1, tz0], [tx1, y1, tz1]]),
+        (1, [[bx0, y0, bz0], [bx0, y0, bz1], [tx0, y1, tz1], [tx0, y1, tz0]]),
+        (4, [[bx0, y0, bz1], [bx1, y0, bz1], [tx1, y1, tz1], [tx0, y1, tz1]]),
+        (5, [[bx1, y0, bz0], [bx0, y0, bz0], [tx0, y1, tz0], [tx1, y1, tz0]]),
+    ];
+
+    for (face, corners) in sides {
+        let base_idx = verts.len() as u32;
+        verts.push(VoxelVertex::pack(corners[0], face, block_id, ao_base, tint, false, variant));
+        verts.push(VoxelVertex::pack(corners[1], face, block_id, ao_base, tint, false, variant));
+        verts.push(VoxelVertex::pack(corners[2], face, block_id, ao_tip, tint, true, variant));
+        verts.push(VoxelVertex::pack(corners[3], face, block_id, ao_tip, tint, true, variant));
+        indices.extend_from_slice(&[
+            base_idx,
+            base_idx + 1,
+            base_idx + 2,
+            base_idx,
+            base_idx + 2,
+            base_idx + 3,
+        ]);
+    }
+}
+
+/// Emit a sculpted box with independent bottom/top AO and wind-sway flags (for shrubs, blossoms, cattails).
+#[allow(clippy::too_many_arguments)]
+fn push_sway_box(
+    verts: &mut Vec<VoxelVertex>,
+    indices: &mut Vec<u32>,
+    min: [f32; 3],
+    max: [f32; 3],
+    block_id: u8,
+    ao_bottom: u8,
+    ao_top: u8,
+    tint: u8,
+    sway_bottom: bool,
+    sway_top: bool,
+    variant: u8,
+) {
+    let [x0, y0, z0] = min;
+    let [x1, y1, z1] = max;
+    let faces = [
+        (0u32, [([x1, y0, z1], false), ([x1, y0, z0], false), ([x1, y1, z0], true), ([x1, y1, z1], true)]),
+        (1, [([x0, y0, z0], false), ([x0, y0, z1], false), ([x0, y1, z1], true), ([x0, y1, z0], true)]),
+        (2, [([x0, y1, z1], true), ([x1, y1, z1], true), ([x1, y1, z0], true), ([x0, y1, z0], true)]),
+        (3, [([x0, y0, z0], false), ([x1, y0, z0], false), ([x1, y0, z1], false), ([x0, y0, z1], false)]),
+        (4, [([x0, y0, z1], false), ([x1, y0, z1], false), ([x1, y1, z1], true), ([x0, y1, z1], true)]),
+        (5, [([x1, y0, z0], false), ([x0, y0, z0], false), ([x0, y1, z0], true), ([x1, y1, z0], true)]),
+    ];
+    for (face, corners) in faces {
+        let base = verts.len() as u32;
+        for (p, is_top) in corners {
+            let ao = if is_top { ao_top } else { ao_bottom };
+            let sway = if is_top { sway_top } else { sway_bottom };
+            verts.push(VoxelVertex::pack(p, face, block_id, ao, tint, sway, variant));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 
@@ -499,7 +828,7 @@ fn push_box(
     block_id: u8,
     ao: u8,
     tint: u8,
-    emissive: bool,
+    wind_sway: bool,
     variant: u8,
 ) {
     let [x0, y0, z0] = min;
@@ -516,7 +845,7 @@ fn push_box(
         let base = verts.len() as u32;
         for p in corners {
             verts.push(VoxelVertex::pack(
-                p, face, block_id, ao, tint, emissive, variant,
+                p, face, block_id, ao, tint, wind_sway, variant,
             ));
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

@@ -48,6 +48,8 @@ pub enum Block {
     MeadowFlower = 19,
     Reeds = 20,
     TallGrass = 21,
+    Fern = 22,
+    Shrub = 23,
 }
 
 impl Block {
@@ -80,6 +82,8 @@ impl Block {
             19 => Self::MeadowFlower,
             20 => Self::Reeds,
             21 => Self::TallGrass,
+            22 => Self::Fern,
+            23 => Self::Shrub,
             _ => Self::Air,
         }
     }
@@ -89,7 +93,13 @@ impl Block {
     pub const fn is_opaque_cube(self) -> bool {
         !matches!(
             self,
-            Self::Air | Self::Water | Self::MeadowFlower | Self::Reeds | Self::TallGrass
+            Self::Air
+                | Self::Water
+                | Self::MeadowFlower
+                | Self::Reeds
+                | Self::TallGrass
+                | Self::Fern
+                | Self::Shrub
         )
     }
 
@@ -98,7 +108,13 @@ impl Block {
     pub const fn is_solid(self) -> bool {
         !matches!(
             self,
-            Self::Air | Self::Water | Self::MeadowFlower | Self::Reeds | Self::TallGrass
+            Self::Air
+                | Self::Water
+                | Self::MeadowFlower
+                | Self::Reeds
+                | Self::TallGrass
+                | Self::Fern
+                | Self::Shrub
         )
     }
 
@@ -107,10 +123,13 @@ impl Block {
         matches!(self, Self::Water)
     }
 
-    /// True if rendered as custom slender/micro voxel flora instead of a 1m cube.
+    /// True if rendered as custom sculpted voxel flora instead of a 1m cube.
     #[inline]
     pub const fn is_detail_prop(self) -> bool {
-        matches!(self, Self::MeadowFlower | Self::Reeds | Self::TallGrass)
+        matches!(
+            self,
+            Self::MeadowFlower | Self::Reeds | Self::TallGrass | Self::Fern | Self::Shrub
+        )
     }
 }
 
@@ -809,41 +828,76 @@ pub fn column_block_at(seed: u64, x: i32, y: i32, z: i32, col: &ColumnInfo) -> B
         return Block::Water;
     }
 
-    // 3. Organic micro-flora on riverbanks, meadows, and forest floors (reeds, wildflowers, tall grass).
+    // 3. Lush clustered 3D flora on riverbanks, meadows, and forest floors
+    // (tall grass patches, spreading woodland ferns, berry shrubs, wildflowers, and cattail reeds).
     if y == col.height + 1 {
-        // Lush riverside reed beds growing in natural clustered patches along water edges!
+        let fx = x as f32;
+        let fz = z as f32;
+
+        // Lush riverside reed & cattail beds growing in organic clustered bands along water edges!
         if (col.height == WATER_LEVEL || col.height == WATER_LEVEL + 1)
-            && (col.bank_factor > 0.25 || col.moisture > 0.44)
+            && (col.bank_factor > 0.20 || col.moisture > 0.42)
         {
-            let clump = noise2(seed ^ 0x1eed_0001, x as f32 * 0.16, z as f32 * 0.16);
-            if clump > 0.08 {
+            let clump = noise2(seed ^ 0x1eed_0001, fx * 0.14, fz * 0.14);
+            if clump > -0.04 {
                 let h = hash2_u32(seed ^ 0x1eed, x, z);
-                if (h & 3) == 0 {
+                if (h & 3) != 3 {
                     return Block::Reeds;
                 }
             }
         }
-        // Colorful wildflowers in sunlit meadows, birch groves, and lush river valleys!
-        if matches!(
-            col.biome,
-            Biome::Meadow | Biome::BirchGrove | Biome::RiverValley
-        ) && col.height > WATER_LEVEL + 1
-            && col.height < 64
-        {
+
+        // Only grow terrestrial flora on grassy ground below snowline.
+        if col.height > WATER_LEVEL + 1 && col.height < 66 && col.slope_hint < 0.65 {
             let h = hash2_u32(seed ^ 0xf10e, x, z);
-            if (h & 15) == 0 {
-                return Block::MeadowFlower;
-            }
-            if (h & 15) == 1 {
-                return Block::TallGrass;
-            }
-        } else if matches!(col.biome, Biome::OakForest | Biome::AlpinePine)
-            && col.height > WATER_LEVEL + 1
-            && col.height < 62
-        {
-            let h = hash2_u32(seed ^ 0x99aa, x, z);
-            if (h & 15) == 0 {
-                return Block::TallGrass;
+            let grass_patch = noise2(seed ^ 0x64a5_0001, fx * 0.11, fz * 0.11);
+            let flower_patch = noise2(seed ^ 0xf10e_0002, fx * 0.13 + 7.3, fz * 0.13 - 4.1);
+
+            match col.biome {
+                Biome::Meadow | Biome::RiverValley | Biome::BirchGrove => {
+                    // Sculptural berry shrubs dotting open meadows, groves, and riverbanks!
+                    if (h & 31) == 0 && grass_patch > -0.02 {
+                        return Block::Shrub;
+                    }
+                    // Spreading lush ferns in moist riverbank shade & birch groves!
+                    if col.moisture > 0.44 && grass_patch < -0.05 && ((h >> 2) & 15) < 3 {
+                        return Block::Fern;
+                    }
+                    // Natural clustered wildflower patches (6 meadow bloom hues)!
+                    if flower_patch > 0.20 && (h & 7) == 0 {
+                        return Block::MeadowFlower;
+                    }
+                    if (h & 31) == 3 {
+                        return Block::MeadowFlower;
+                    }
+                    // Rich billowing carpets of 3D wind-swaying meadow grass!
+                    let grass_thresh = if grass_patch > 0.10 {
+                        12 // ~75% lush billowing meadow grass
+                    } else if grass_patch > -0.18 {
+                        8 // ~50% rolling sunlit turf
+                    } else {
+                        4 // ~25% airy open grassy clearings (never sterile!)
+                    };
+                    if ((h >> 4) & 15) < grass_thresh {
+                        return Block::TallGrass;
+                    }
+                }
+                Biome::OakForest | Biome::AlpinePine => {
+                    // Shady woodland berry shrubs & rich spreading fern carpets!
+                    if (h & 31) == 0 {
+                        return Block::Shrub;
+                    }
+                    if grass_patch > -0.15 && ((h >> 4) & 7) < 4 {
+                        return Block::Fern;
+                    }
+                    if ((h >> 8) & 15) < 6 {
+                        return Block::TallGrass;
+                    }
+                }
+                Biome::HighlandPeaks if col.height < 64 && ((h >> 4) & 15) < 4 => {
+                    return Block::TallGrass;
+                }
+                _ => {}
             }
         }
     }

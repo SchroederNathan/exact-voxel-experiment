@@ -112,52 +112,65 @@ fn water_fs(input: WaterVarying) -> @location(0) vec4<f32> {
         from_below,
     );
 
-    // Physical sky reflection (with subtle cloud brightness lift on reflected sky).
+    // Physical sky reflection + real procedural cloud reflections on the rippling river surface!
     let refl_dir = reflect(-v, n);
     let refl_sky = eval_physical_sky(vec3(refl_dir.x, max(refl_dir.y, 0.01), refl_dir.z), false);
-    let cloud_refl_tint = mix(vec3(1.0), vec3(1.08, 1.07, 1.05), atmos.cloud_params.y * 0.45);
-    var reflection = refl_sky * cloud_refl_tint;
+    let cloud_refl = sample_cloud_reflection(input.world, refl_dir);
+    let cloud_refl_lit = atmos.sun_color_time.xyz * (sun_int * 0.52 + 0.06)
+        + atmos.moon_color_phase.xyz * (moon_int * 0.22)
+        + atmos.sky_ambient.xyz * 0.55;
+    var reflection = mix(refl_sky, cloud_refl_lit, cloud_refl * 0.72);
 
     // Blazing golden sun specular path & shimmering silver moon specular path on waves!
     if !from_below {
         if sun_int > 0.01 && sun_dir.y > 0.0 {
             let h = normalize(sun_dir + v);
             let ndh = max(dot(n, h), 0.0);
-            let glitter = pow(ndh, 360.0) * 9.5 + pow(ndh, 48.0) * 0.45;
+            let glitter = pow(ndh, 420.0) * 11.0 + pow(ndh, 52.0) * 0.52;
             reflection += atmos.sun_color_time.xyz * (sun_int * glitter * shadow_vis * cloud_vis);
         }
         if moon_int > 0.01 && moon_dir.y > 0.0 {
             let h = normalize(moon_dir + v);
             let ndh = max(dot(n, h), 0.0);
-            let moon_glint = pow(ndh, 240.0) * 5.2 + pow(ndh, 36.0) * 0.35;
+            let moon_glint = pow(ndh, 260.0) * 5.8 + pow(ndh, 38.0) * 0.36;
             reflection += atmos.moon_color_phase.xyz * (moon_int * moon_glint * shadow_vis);
         }
     }
 
-    // Beer-Lambert depth-based underwater transmittance & scattering!
+    // Beer-Lambert depth-based underwater transmittance & turquoise subsurface wave scattering!
     let absorb = exp(-water_thickness * vec3(0.42, 0.15, 0.10));
-    let deep_scatter_col = vec3(0.018, 0.105, 0.135)
-        * (atmos.sun_color_time.xyz * sun_int * 0.65 * cloud_vis + atmos.sky_ambient.xyz * 0.55 + vec3(0.04));
+    let wave_sss = pow(max(dot(v, normalize(-sun_dir + n * 0.5)), 0.0), 4.0)
+        * smoothstep(0.0, 0.45, sun_dir.y) * shadow_vis * cloud_vis;
+    let deep_scatter_col = vec3(0.018, 0.105, 0.138)
+        * (atmos.sun_color_time.xyz * sun_int * 0.72 * cloud_vis + atmos.sky_ambient.xyz * 0.65 + vec3(0.035))
+        + vec3(0.02, 0.24, 0.22) * (sun_int * wave_sss * 0.42);
 
-    // Sunlit caustics projected onto shallow riverbeds & canal floors (culled beyond 150m where sub-pixel!).
+    // Sunlit caustics projected onto shallow natural riverbeds (culled beyond 150m where sub-pixel!).
     var lit_bed = bed_color;
     if dist < 150.0 {
         let caustic_fade = exp(-water_thickness * 0.22) * smoothstep(0.05, 0.35, water_thickness);
         let caustic = water_caustic_pattern(input.world.xz, time) * caustic_fade * shadow_vis * cloud_vis;
-        lit_bed += atmos.sun_color_time.xyz * (sun_int * caustic * 0.38);
+        lit_bed += atmos.sun_color_time.xyz * (sun_int * caustic * 0.44);
     }
 
     let refracted = mix(deep_scatter_col, lit_bed, absorb);
     var color = mix(refracted, reflection, clamp(fresnel, 0.0, 0.96));
 
-    // Delicate white shoreline & masonry-edge foam where water meets land!
+    // Delicate white shoreline foam where river waves lap against natural banks & boulders!
     if !from_below && dist < 115.0 && water_thickness < 0.55 {
         let foam_noise = vnoise2(input.world.xz * 3.8 + vec2(time * 0.45, -time * 0.32));
         let foam = smoothstep(0.50, 0.04, water_thickness) * smoothstep(0.32, 0.78, foam_noise);
-        let foam_light = atmos.sun_color_time.xyz * sun_int * 0.48 * shadow_vis * cloud_vis
-            + atmos.sky_ambient.xyz * 0.55
+        let foam_light = atmos.sun_color_time.xyz * sun_int * 0.52 * shadow_vis * cloud_vis
+            + atmos.sky_ambient.xyz * 0.62
             + atmos.moon_color_phase.xyz * moon_int * 0.35;
         color = mix(color, foam_light * 0.88, foam * 0.55);
+    }
+
+    // Subtle Purkinje mesopic shift at night so river water harmonizes with moonlit banks!
+    let night_blend = atmos.sky_ambient.w;
+    if night_blend > 0.01 {
+        let luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(color, vec3(luma) * vec3(0.74, 0.88, 1.18), night_blend * 0.35);
     }
 
     color = apply_aerial_perspective(color, input.world, dist);

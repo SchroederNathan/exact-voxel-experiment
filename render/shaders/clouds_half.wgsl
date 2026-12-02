@@ -86,7 +86,10 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
     let sky_hor = eval_physical_sky(normalize(vec3(ray_dir.x, 0.08, ray_dir.z)), false);
 
     let cos_l = dot(ray_dir, light_dir);
-    let phase = mix(hg_phase(cos_l, -0.15), hg_phase(cos_l, 0.62), 0.58) * 2.3 + 0.60;
+    // Dual-lobe Henyey-Greenstein phase: crisp forward silver-lining + bright broad cumulus glow!
+    let phase_fwd = hg_phase(cos_l, 0.72);
+    let phase_back = hg_phase(cos_l, -0.18);
+    let phase = mix(phase_back, phase_fwd, 0.60) * 2.4 + 0.64;
 
     let steps = i32(clamp(atmos.water_params.w, 32.0, 60.0));
     let span = t_end - t_start;
@@ -98,6 +101,8 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
     let inv_steps = 1.0 / f32(steps);
     let light_steps = array<f32, 3>(12.0, 32.0, 68.0);
     let light_weights = array<f32, 3>(1.0, 1.5, 2.2);
+    // Warm sunlight bounced up from sunlit terrain gently warms cloud undersides!
+    let ground_up_bounce = light_col * vec3(0.24, 0.27, 0.19) * select(0.12, 0.32, use_sun);
 
     for (var i = 0; i < 60; i++) {
         if i >= steps || trans < 0.015 {
@@ -128,12 +133,19 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
                     light_od += sample_cloud_density(lpos, false) * light_weights[j] * 1.05;
                 }
 
-                let direct_atten = max(exp(-light_od * 1.12), exp(-light_od * 0.28) * 0.30);
-                let h_frac = clamp((pos.y - base_y) / max(top_y - base_y, 1.0), 0.0, 1.0);
-                let crown_lift = 0.78 + 0.46 * smoothstep(0.18, 0.80, h_frac);
+                // Sculptural multi-scattering + Beer-Powder edge silver-lining (rich 3D bellies, bright sunlit crowns!)
+                let ms0 = exp(-light_od * 1.18);
+                let ms1 = exp(-light_od * 0.34) * 0.28;
+                let ms2 = exp(-light_od * 0.11) * 0.09;
+                let powder = 1.0 - exp(-light_od * 2.2) * 0.45 * (1.0 - max(cos_l, 0.0));
+                let direct_atten = (ms0 * powder + ms1 + ms2) * 0.88;
 
-                let belly_col = mix(sky_top * 0.48, sky_hor * 0.36, 0.38);
-                let crown_col = mix(sky_hor * 0.52, sky_top * 0.92, 0.68);
+                let h_frac = clamp((pos.y - base_y) / max(top_y - base_y, 1.0), 0.0, 1.0);
+                let crown_lift = 0.72 + 0.52 * smoothstep(0.18, 0.80, h_frac);
+
+                // Sculptural cool-blue/sunset-plum shaded bellies + bright luminous crowns!
+                let belly_col = mix(sky_top * 0.40, sky_hor * 0.30, 0.36) + ground_up_bounce * (1.0 - h_frac) * 0.65;
+                let crown_col = mix(sky_hor * 0.46, sky_top * 0.88, 0.68);
                 let ambient_cloud = mix(belly_col, crown_col, smoothstep(0.12, 0.82, h_frac));
                 let scatter = light_col * (direct_atten * phase * crown_lift) + ambient_cloud;
 
