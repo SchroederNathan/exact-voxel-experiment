@@ -8,7 +8,7 @@ pub mod terrain;
 
 use player::{Player, LOOK_SENSITIVITY, PITCH_LIMIT};
 use sky::SkyState;
-use terrain::{find_scenic_spawn, seed_from_text, WATER_LEVEL};
+use terrain::{find_scenic_spawn, seed_from_text, WATER_LEVEL_METERS};
 
 /// Arguments bound from `app.contract`'s `canvas surface=world(...)`.
 #[derive(Clone, Debug, PartialEq, Args)]
@@ -427,7 +427,7 @@ fn step_tour(w: &mut World, dt: f32) -> (Vec3, Quat, f32) {
     let (eye, yaw, pitch, fov) = match preset.as_str() {
         "clouds" => {
             // Soar smoothly from valley through the volumetric cloud layer and above the peaks!
-            let alt = (WATER_LEVEL + 18) as f32 + (t * 14.5).min(170.0);
+            let alt = WATER_LEVEL_METERS + 18.0 + (t * 14.5).min(170.0);
             let angle = t * 0.14;
             let eye = Vec3::new(
                 anchor.x + exact_game::math::cos(angle) * 35.0,

@@ -141,13 +141,13 @@ fn eval_physical_sky(dir_in: vec3<f32>, include_discs: bool) -> vec3<f32> {
     let pr = rayleigh_phase(cos_sun);
     let pm = hg_phase(cos_sun, 0.80) * 0.78 + hg_phase(cos_sun, 0.32) * 0.22;
 
-    // Calibrated daytime Rayleigh + Mie radiance for rich crisp azure skies!
-    let day_scale = 1.72 * sun_vis;
-    var sky = (view_r * (pr * 2.15 + 0.42) + view_m * pm * 1.65) * sun_trans * day_scale;
+    // Calibrated daytime Rayleigh + Mie radiance for radiant, electric alpine azure skies!
+    let day_scale = 1.92 * sun_vis;
+    var sky = (view_r * (pr * 2.15 + 0.44) + view_m * pm * 1.48) * sun_trans * day_scale;
 
-    // Crisp daytime azure balance: deep cobalt zenith + airy pale-cerulean horizon (removes dusty yellow cast!).
-    let day_clear = smoothstep(0.10, 0.42, sun_el);
-    let zenith_rich = mix(vec3(0.84, 0.94, 1.12), vec3(0.54, 0.78, 1.24), pow(up_y, 0.52));
+    // Vivid electric cerulean zenith -> luminous crystal sky-blue mid -> clean bright pale-cyan horizon!
+    let day_clear = smoothstep(0.08, 0.38, sun_el);
+    let zenith_rich = mix(vec3(0.62, 0.96, 1.28), vec3(0.22, 0.64, 1.54), pow(up_y, 0.48));
     sky *= mix(vec3(1.0), zenith_rich, day_clear);
 
     // Subtle multi-scattered blue zenith fill during golden hour/twilight so upper sky stays rich & luminous!
@@ -317,73 +317,71 @@ fn puff_worley3(p_in: vec3<f32>) -> f32 {
     return clamp(1.0 - sqrt(min_d2) * 0.92, 0.0, 1.0);
 }
 
-/// Evaluate thick, prominent, pillowy 3D cumulus clouds with billowing undulating undersides
-/// (no flat laser-cut bottoms!) at world position `p` in [0, 1].
+/// Evaluate thick, prominent, crisp sculpted micro-voxel 3D cumulus clouds with rounded billowing
+/// undersides (ZERO flat cut bottoms, ZERO blurry gray fog!) at world position `p` in [0, 1].
 fn sample_cloud_density(p: vec3<f32>, detailed: bool) -> f32 {
     let base_y = atmos.cloud_params.z;
     let top_y = atmos.cloud_params.w;
-    let h = (p.y - base_y) / max(top_y - base_y, 1.0);
+
+    let wind = vec2(atmos.cloud_params.x * 2.0, atmos.cloud_params.x * 0.75);
+    let p_wind = p + vec3(wind.x, 0.0, wind.y);
+    // Snap detailed volume to a crisp 3.6m micro-voxel lattice so clouds share the iconic sculpted voxel style!
+    let vox_sz = 3.6;
+    let pe = select(p_wind, (floor(p_wind / vox_sz) + 0.5) * vox_sz, detailed);
+
+    let h = (pe.y - base_y) / max(top_y - base_y, 1.0);
     if h <= 0.0 || h >= 1.0 {
         return 0.0;
     }
 
-    let wind = vec2(atmos.cloud_params.x * 2.0, atmos.cloud_params.x * 0.75);
-    let p_xz = p.xz + wind;
+    let p_xz = pe.xz;
 
-    // Distinct, chunky cumulus islands separated by clean patches of open sky.
+    // Distinct, chunky cumulus islands separated by clean vibrant azure sky!
     let warp = vec2(
         vnoise2(p_xz * 0.0034 + vec2(3.7, -8.1)),
         vnoise2(p_xz * 0.0034 + vec2(-5.2, 6.4)),
     ) - 0.5;
-    let uv = p_xz * 0.0068 + warp * 0.48;
+    let uv = p_xz * 0.0070 + warp * 0.45;
     let macro_a = vnoise2(uv);
     let macro_b = vnoise2(uv * 2.15 + vec2(11.3, -7.9));
     let coverage_field = macro_a * 0.62 + macro_b * 0.38;
 
     let cov = clamp(atmos.cloud_params.y, 0.0, 0.95);
-    let threshold = mix(0.75, 0.28, cov);
-    let raw_island = smoothstep(threshold, threshold + 0.26, coverage_field);
+    let threshold = mix(0.76, 0.30, cov);
+    let raw_island = smoothstep(threshold, threshold + 0.25, coverage_field);
     if raw_island <= 0.002 {
         return 0.0;
     }
 
-    // Dramatically billowing, undulating cloud undersides (ZERO flat horizontal cut-plane!):
-    // Two octaves of rolling altitude waves + strong upward edge curl carve organic hanging pillows!
+    // Rounded billowing undersides + tall sculptural cumulus cauliflower domes!
     let base_wave_a = vnoise2(p_xz * 0.0095 + vec2(-9.1, 4.3));
     let base_wave_b = vnoise2(p_xz * 0.021 + vec2(14.7, -6.2));
     let base_wave = base_wave_a * 0.65 + base_wave_b * 0.35;
-    let edge_lift = pow(1.0 - raw_island, 1.30) * 0.34;
-    let bottom_h = clamp(0.03 + base_wave * 0.24 + edge_lift, 0.02, 0.50);
+    let edge_lift = pow(1.0 - raw_island, 1.32) * 0.36;
+    let bottom_h = clamp(0.04 + base_wave * 0.22 + edge_lift, 0.03, 0.50);
 
-    // Tall sculptural cumulus crowns rising high above plump billowing bellies.
-    let tower_top = clamp(bottom_h + 0.24 + pow(raw_island, 0.68) * 0.66, bottom_h + 0.18, 0.98);
+    let tower_top = clamp(bottom_h + 0.24 + pow(raw_island, 0.68) * 0.65, bottom_h + 0.18, 0.98);
     if h <= bottom_h || h >= tower_top {
         return 0.0;
     }
 
-    // Normalized height inside THIS cloud's own billowing [bottom_h .. tower_top] volume!
     let hn = (h - bottom_h) / max(tower_top - bottom_h, 0.08);
-    // Softly rounded hanging underside + dense plump body + towering billowing crown!
-    let height_profile = smoothstep(0.0, 0.32, hn) * smoothstep(1.0, 0.36, hn);
-
-    // Taper smoothly toward upper turrets so rounded cauliflower puffs define the skyline.
-    var base_d = smoothstep(hn * 0.24, hn * 0.24 + 0.36, raw_island) * height_profile;
+    let height_profile = smoothstep(0.0, 0.30, hn) * smoothstep(1.0, 0.32, hn);
+    var base_d = smoothstep(hn * 0.24, hn * 0.24 + 0.34, raw_island) * height_profile;
     if base_d <= 0.002 {
         return 0.0;
     }
 
     if detailed {
-        // Multi-scale 3D cellular cauliflower lobes + fine billow curl sculpt BOTH hanging undersides & crowns!
-        let bp = (p + vec3(wind.x, 0.0, wind.y)) * 0.036;
+        let bp = pe * 0.034;
         let big_puff = puff_worley3(bp);
-        let med_puff = puff_worley3(bp * 2.10 + vec3(5.3, -2.7, 9.1));
-        let curl = 1.0 - abs(vnoise3(bp * 3.8 + vec3(-4.1, 6.2, 2.7)) * 2.0 - 1.0);
-        let puff_shape = big_puff * 0.48 + med_puff * 0.38 + curl * 0.14;
-        // Symmetrical deep carving at BOTH bottom (hn~0) AND crown (hn~1), keeping dense core solid!
-        let end_weight = max(1.0 - smoothstep(0.0, 0.46, hn), smoothstep(0.42, 1.0, hn));
-        let edge_bias = 0.34 + 0.56 * end_weight;
+        let med_puff = puff_worley3(bp * 2.05 + vec3(5.3, -2.7, 9.1));
+        let puff_shape = big_puff * 0.56 + med_puff * 0.44;
+        let end_weight = max(1.0 - smoothstep(0.0, 0.44, hn), smoothstep(0.42, 1.0, hn));
+        let edge_bias = 0.30 + 0.52 * end_weight;
         let carve = (1.0 - puff_shape) * edge_bias;
-        base_d = clamp(smoothstep(0.0, 0.66, base_d - carve * 0.68), 0.0, 1.0);
+        // Crisp sculpted micro-voxel edge threshold!
+        base_d = clamp(smoothstep(0.08, 0.30, base_d - carve * 0.62), 0.0, 1.0);
     }
     return base_d;
 }
@@ -403,12 +401,12 @@ fn cloud_shadow_at(world_pos: vec3<f32>) -> f32 {
         vnoise2(p_xz * 0.0034 + vec2(3.7, -8.1)),
         vnoise2(p_xz * 0.0034 + vec2(-5.2, 6.4)),
     ) - 0.5;
-    let uv = p_xz * 0.0068 + warp * 0.48;
+    let uv = p_xz * 0.0070 + warp * 0.45;
     let cov = vnoise2(uv) * 0.62 + vnoise2(uv * 2.15 + vec2(11.3, -7.9)) * 0.38;
-    let threshold = mix(0.75, 0.28, clamp(atmos.cloud_params.y, 0.0, 0.95));
+    let threshold = mix(0.76, 0.30, clamp(atmos.cloud_params.y, 0.0, 0.95));
     let d = smoothstep(threshold + 0.05, threshold + 0.28, cov);
     let fade = smoothstep(0.05, 0.24, light_dir.y);
-    return mix(1.0, 0.50, d * fade);
+    return mix(1.0, 0.68, d * fade);
 }
 
 /// Fast 2D cloud sky-dome sample along a reflected ray (for water reflections of overhead clouds!).

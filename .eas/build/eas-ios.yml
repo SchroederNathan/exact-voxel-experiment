@@ -1,0 +1,56 @@
+build:
+  name: Exact iOS
+  steps:
+    - eas/checkout
+    - run:
+        name: Archive and sign Exact iOS
+        command: |
+          set -eu
+          OUT_IPA="$PWD/out.ipa"
+          APP_DIR="${EXACT_LOCAL_APP_DIR:-$PWD}"
+          SIGN_DIR=$(mktemp -d)
+          SIGN_KEYCHAIN="$SIGN_DIR/eas-signing.keychain-db"
+          SIGN_KEYCHAIN_PASS=$(openssl rand -hex 24)
+          PREV_KEYCHAINS=$(security list-keychains -d user | tr -d '"' | xargs)
+          cleanup() {
+            if [ -n "${PREV_KEYCHAINS:-}" ]; then
+              security list-keychains -d user -s $PREV_KEYCHAINS 2>/dev/null || true
+            fi
+            security delete-keychain "$SIGN_KEYCHAIN" 2>/dev/null || true
+            rm -rf "$SIGN_DIR"
+          }
+          trap cleanup EXIT
+          cat <<'EAS_CERT_EOF' | tr -d '\r\n' | base64 -D > "$SIGN_DIR/dist.p12"
+          ${ eas.job.secrets.buildCredentials.VoxelWorld.distributionCertificate.dataBase64 }
+          EAS_CERT_EOF
+          cat <<'EAS_PROFILE_EOF' | tr -d '\r\n' | base64 -D > "$SIGN_DIR/profile.mobileprovision"
+          ${ eas.job.secrets.buildCredentials.VoxelWorld.provisioningProfileBase64 }
+          EAS_PROFILE_EOF
+          EAS_CERT_PASSWORD=$(cat <<'EAS_PASS_EOF'
+          ${ eas.job.secrets.buildCredentials.VoxelWorld.distributionCertificate.password }
+          EAS_PASS_EOF
+          )
+          security create-keychain -p "$SIGN_KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
+          security unlock-keychain -p "$SIGN_KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+          security import "$SIGN_DIR/dist.p12" -k "$SIGN_KEYCHAIN" -P "$EAS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$SIGN_KEYCHAIN_PASS" "$SIGN_KEYCHAIN" >/dev/null
+          if [ -n "${PREV_KEYCHAINS:-}" ]; then
+            security list-keychains -d user -s "$SIGN_KEYCHAIN" $PREV_KEYCHAINS
+          else
+            security list-keychains -d user -s "$SIGN_KEYCHAIN"
+          fi
+          EXACT_IDENTITY=$(security find-identity -v -p codesigning "$SIGN_KEYCHAIN" | awk '/[0-9A-F]{40}/ {print $2; exit}')
+          test -n "$EXACT_IDENTITY"
+          export EXACT_IDENTITY
+          export EXACT_PROFILE="$SIGN_DIR/profile.mobileprovision"
+          export EXACT_VERSION="${EXACT_VERSION:-1.0.0}"
+          export EXACT_BUILD_NUMBER="${EXACT_BUILD_NUMBER:-1}"
+          export EXACT_NON_EXEMPT_ENCRYPTION="${EXACT_NON_EXEMPT_ENCRYPTION:-false}"
+          export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
+          cd "$APP_DIR"
+          bun exact.mjs ios --device --archive "$OUT_IPA" --json
+    - eas/upload_artifact:
+        inputs:
+          type: application-archive
+          path: out.ipa

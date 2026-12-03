@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::f32::consts::PI;
 use voxel_world_logic::player::Player;
 use voxel_world_logic::sky::SkyState;
-use voxel_world_logic::terrain::{SIDE, WATER_LEVEL};
+use voxel_world_logic::terrain::{CHUNK_METERS, VOXEL_SIZE, WATER_LEVEL};
 use voxel_world_logic::WorldConfig;
 
 mod arena;
@@ -25,7 +25,7 @@ mod mesher;
 
 use arena::{Allocation, Arenas};
 use jobs::{column_key, ColumnCoord, MeshJob};
-use mesher::{ColumnMesh, VOXEL_STRIDE, WATER_STRIDE, WATER_SURFACE_Y_OFFSET};
+use mesher::{ColumnMesh, FOLIAGE_STRIDE, VOXEL_STRIDE, WATER_STRIDE, WATER_SURFACE_Y_OFFSET};
 
 /// Reflected shader registry assembled from `render/shaders/` + `gpu.shaderPreludes`.
 pub mod shaders {
@@ -65,6 +65,7 @@ struct ColumnRecord {
     min_y: i32,
     max_y: i32,
     solid: Option<Allocation>,
+    foliage: Option<Allocation>,
     water: Option<Allocation>,
 }
 
@@ -121,6 +122,7 @@ struct GpuState {
     // Pipelines
     shadow_pipeline: wgpu::RenderPipeline,
     voxel_pipeline: wgpu::RenderPipeline,
+    foliage_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     butterfly_pipeline: wgpu::RenderPipeline,
@@ -142,6 +144,7 @@ pub struct Passes {
     in_flight: BTreeMap<ColumnCoord, u8>,
     pending_near: usize,
     solid_arenas: Arenas,
+    foliage_arenas: Arenas,
     water_arenas: Arenas,
     cascade_mats: [Mat4; 2],
     shadow_enabled: bool,
@@ -163,6 +166,7 @@ impl Default for Passes {
             in_flight: BTreeMap::new(),
             pending_near: 1,
             solid_arenas: Arenas::default(),
+            foliage_arenas: Arenas::default(),
             water_arenas: Arenas::default(),
             cascade_mats: [Mat4::IDENTITY; 2],
             shadow_enabled: true,
@@ -174,17 +178,24 @@ impl Default for Passes {
 
 #[inline]
 fn desired_lod_for(d2_col: i32, detail_level: u32) -> u8 {
-    let (lod0_r, lod1_r) = match detail_level {
-        0 => (4, 9),
-        1 => (5, 11),
-        _ => (6, 14),
+    // 4-tier LOD at 0.5m high block density (each column is 16m × 16m = 32×32 half-meter voxels):
+    // 0: ultra-dense whisper-thin silk grass (112 blades/m²) in near ring (0..36m)
+    // 1: mid lush fine foliage (32 blades/m²) out to ~80m
+    // 2: full 0.5m sculpted voxel terrain & trees out to ~160m
+    // 3: crisp 1.0m coarse horizon peaks & forests out to 384m
+    let (lod0_d2, lod1_r, lod2_r) = match detail_level {
+        0 => (2, 3, 6),
+        1 => (4, 4, 8),
+        _ => (5, 5, 10),
     };
-    if d2_col <= lod0_r * lod0_r {
+    if d2_col <= lod0_d2 {
         0
     } else if d2_col <= lod1_r * lod1_r {
         1
-    } else {
+    } else if d2_col <= lod2_r * lod2_r {
         2
+    } else {
+        3
     }
 }
 
@@ -215,6 +226,7 @@ impl Passes {
         self.in_flight.clear();
         self.columns.clear();
         self.solid_arenas.clear();
+        self.foliage_arenas.clear();
         self.water_arenas.clear();
         self.pending_near = 1;
     }
@@ -261,8 +273,8 @@ impl Passes {
         seed: u64,
         cam_pos: Vec3,
     ) {
-        let cam_cx = (cam_pos.x.floor() as i32).div_euclid(SIDE);
-        let cam_cz = (cam_pos.z.floor() as i32).div_euclid(SIDE);
+        let cam_cx = (cam_pos.x / CHUNK_METERS).floor() as i32;
+        let cam_cz = (cam_pos.z / CHUNK_METERS).floor() as i32;
         self.center_chunk = [cam_cx, cam_cz];
         let radius = self.view_radius;
         let detail = self.detail_level;
@@ -285,6 +297,9 @@ impl Passes {
                 if let Some(alloc) = rec.solid {
                     self.solid_arenas.free(alloc);
                 }
+                if let Some(alloc) = rec.foliage {
+                    self.foliage_arenas.free(alloc);
+                }
                 if let Some(alloc) = rec.water {
                     self.water_arenas.free(alloc);
                 }
@@ -297,9 +312,14 @@ impl Passes {
         let near_r = radius.min(2);
         let r2_limit = radius * radius + radius;
         let downgrade_r2 = match detail {
-            0 => 11 * 11,
-            1 => 13 * 13,
-            _ => 16 * 16,
+            0 => 8 * 8,
+            1 => 10 * 10,
+            _ => 12 * 12,
+        };
+        let near_downgrade_r2 = match detail {
+            0 => 5,
+            1 => 8,
+            _ => 10,
         };
 
         for dz in -radius..=radius {
@@ -313,8 +333,10 @@ impl Passes {
                 let needs_mesh = match self.columns.get(&coord) {
                     None => true,
                     Some(rec) => {
-                        // Always upgrade when approaching; only downgrade LOD 0 -> LOD 2 with 2-chunk hysteresis!
-                        rec.lod > desired || (rec.lod == 0 && desired == 2 && d2_col > downgrade_r2)
+                        // Always upgrade when approaching; downgrade with clean hysteresis so GPU memory stays bounded!
+                        rec.lod > desired
+                            || (rec.lod == 0 && desired >= 1 && d2_col > near_downgrade_r2)
+                            || (rec.lod <= 1 && desired >= 3 && d2_col > downgrade_r2)
                     }
                 };
                 if !needs_mesh {
@@ -406,6 +428,9 @@ impl Passes {
             if let Some(a) = old.solid {
                 self.solid_arenas.free(a);
             }
+            if let Some(a) = old.foliage {
+                self.foliage_arenas.free(a);
+            }
             if let Some(a) = old.water {
                 self.water_arenas.free(a);
             }
@@ -419,6 +444,23 @@ impl Passes {
                     &mesh.solid_indices,
                     VOXEL_STRIDE,
                     mesh.solid_index_count,
+                )
+                .map(|(alloc, bytes)| {
+                    self.work.upload_bytes += bytes;
+                    alloc
+                })
+        } else {
+            None
+        };
+        let foliage = if mesh.foliage_index_count > 0 {
+            self.foliage_arenas
+                .upload(
+                    gpu,
+                    "voxel foliage arena",
+                    &mesh.foliage_vertices,
+                    &mesh.foliage_indices,
+                    FOLIAGE_STRIDE,
+                    mesh.foliage_index_count,
                 )
                 .map(|(alloc, bytes)| {
                     self.work.upload_bytes += bytes;
@@ -451,6 +493,7 @@ impl Passes {
                 min_y: mesh.min_y,
                 max_y: mesh.max_y,
                 solid,
+                foliage,
                 water,
             },
         );
@@ -489,27 +532,33 @@ impl Passes {
         let (m1, texel1) = build_shadow_matrix(c1_center, caster_dir, c1_radius, 340.0, shadow_res);
         self.cascade_mats = [m0, m1];
 
-        // Precompute cosine-weighted upper-hemisphere sky irradiance + horizon band on CPU!
-        // Integrating zenith + 4 mid-elevation (45 deg) samples gives physically balanced sky fill
-        // with rich cool-azure shadow tones at dawn, morning, midday, sunset, and night.
+        // Physically integrated hemispheric sky irradiance (zenith 22% + 45°-ring 46% + 18°-ring 32%
+        // PLUS sunlit white cloud & multi-scattering dome bounce!) so shadowed wood, stone, snow, and
+        // foliage receive balanced luminous cool-azure sky fill (~4.8:1 key-to-fill, NEVER crushed black!).
         let zenith = eval_physical_sky_cpu(Vec3::new(0.0, 0.96, 0.12).normalize(), &sky);
         let mid_ring = (eval_physical_sky_cpu(Vec3::new(0.7, 0.68, 0.0).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(-0.7, 0.68, 0.0).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(0.0, 0.68, 0.7).normalize(), &sky)
             + eval_physical_sky_cpu(Vec3::new(0.0, 0.68, -0.7).normalize(), &sky))
             * 0.25;
-        let sky_hor = (eval_physical_sky_cpu(Vec3::new(1.0, 0.14, 0.0).normalize(), &sky)
-            + eval_physical_sky_cpu(Vec3::new(-1.0, 0.14, 0.0).normalize(), &sky)
-            + eval_physical_sky_cpu(Vec3::new(0.0, 0.14, 1.0).normalize(), &sky)
-            + eval_physical_sky_cpu(Vec3::new(0.0, 0.14, -1.0).normalize(), &sky))
+        let sky_hor_raw = (eval_physical_sky_cpu(Vec3::new(1.0, 0.16, 0.0).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(-1.0, 0.16, 0.0).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(0.0, 0.16, 1.0).normalize(), &sky)
+            + eval_physical_sky_cpu(Vec3::new(0.0, 0.16, -1.0).normalize(), &sky))
             * 0.25;
-        // Overcast/cumulus clouds scatter a small fraction of sunlight across the upper dome.
-        let cloud_bounce = sky.sun_color * (sky.sun_intensity * sky.cloud_coverage * 0.035);
-        let sky_top = zenith * 0.62 + mid_ring * 0.38 + cloud_bounce;
+        let day_vis = smoothstep_f32(-0.04, 0.20, sky.sun_dir.y);
+        // Sunlit clouds + multi-scatter Rayleigh sky dome add warm-neutral daylight across the whole hemisphere,
+        // supplying the red & green irradiance needed so shadows glow clean cool-azure without crushing brown wood!
+        let cloud_hemi = sky.sun_color * (sky.sun_intensity * (0.055 + 0.065 * sky.cloud_coverage));
+        let sky_dome_fill = Vec3::new(0.14, 0.22, 0.36) * day_vis;
+        let sky_top = (zenith * 0.22 + mid_ring * 0.46 + sky_hor_raw * 0.32) * 1.15
+            + cloud_hemi
+            + sky_dome_fill;
+        let sky_hor = sky_hor_raw * 1.10 + cloud_hemi * 0.95 + Vec3::new(0.15, 0.20, 0.28) * day_vis;
         let night_blend = 1.0 - smoothstep_f32(-0.08, 0.10, sky.sun_dir.y);
         let day_blend = smoothstep_f32(-0.06, 0.22, sky.sun_dir.y);
 
-        let fog_end = ((self.view_radius as f32) * SIDE as f32 - 8.0).max(160.0);
+        let fog_end = ((self.view_radius as f32) * CHUNK_METERS - 8.0).max(160.0);
         let fog_start = fog_end * 0.78;
         let cloud_steps = match self.detail_level {
             0 => 36.0,
@@ -525,11 +574,11 @@ impl Passes {
             shadow_dir_blend: [caster_dir.x, caster_dir.y, caster_dir.z, shadow_strength],
             shadow_splits: [52.0, 175.0, texel0, texel1],
             shadow_mats: [m0.to_cols_array_2d(), m1.to_cols_array_2d()],
-            // Tall 148-block vertical slab (y=108..256) cleanly clears the tallest alpine summits so
-            // billowing rounded cloud undersides float above every peak with razor-sharp depth edges!
-            cloud_params: [sky.cloud_time, sky.cloud_coverage, 108.0, 256.0],
+            // Elevated 140m sculpted micro-voxel cumulus slab (y=120..260) floats cleanly above dramatic
+            // Matterhorn alpine peaks with crisp sunlit crests and sky-blue rounded bellies!
+            cloud_params: [sky.cloud_time, sky.cloud_coverage, 120.0, 260.0],
             water_params: [
-                WATER_LEVEL as f32 + WATER_SURFACE_Y_OFFSET,
+                (WATER_LEVEL as f32 + WATER_SURFACE_Y_OFFSET) * VOXEL_SIZE,
                 view.frame.seconds as f32,
                 if eye_submerged { 1.0 } else { 0.0 },
                 cloud_steps,
@@ -711,12 +760,18 @@ impl Hooks for Passes {
             return Ok(());
         };
         let planes = frustum_planes(view.frame.proj * view.frame.view);
+        let mut any_foliage = false;
         for (&coord, rec) in &self.columns {
+            if !in_frustum_column(coord, rec.min_y, rec.max_y, &planes) {
+                continue;
+            }
             if let Some(alloc) = &rec.solid {
-                if in_frustum_column(coord, rec.min_y, rec.max_y, &planes) {
-                    self.solid_arenas.list[alloc.arena].visible.push(alloc.draw);
-                    self.work.items += 1;
-                }
+                self.solid_arenas.list[alloc.arena].visible.push(alloc.draw);
+                self.work.items += 1;
+            }
+            if let Some(alloc) = &rec.foliage {
+                self.foliage_arenas.list[alloc.arena].visible.push(alloc.draw);
+                any_foliage = true;
             }
         }
 
@@ -734,6 +789,26 @@ impl Hooks for Passes {
                 draw.issue(pass);
                 self.work.draws += 1;
                 self.work.triangles += u64::from(draw.count / 3);
+            }
+        }
+
+        // Double-sided curved botanical foliage (meadow grass sea, ferns, feathery shrubs,
+        // multi-petal wildflowers, cattails, tree crown fringes & hanging vines!).
+        if any_foliage {
+            pass.set_pipeline(&state.foliage_pipeline);
+            pass.set_bind_group(0, &state.frame_bind, &[]);
+            pass.set_bind_group(1, &state.voxel_bind, &[]);
+            for arena in &mut self.foliage_arenas.list {
+                if arena.visible.is_empty() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, arena.buffer.slice(..));
+                pass.set_index_buffer(arena.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                for draw in arena.visible.drain(..) {
+                    draw.issue(pass);
+                    self.work.draws += 1;
+                    self.work.triangles += u64::from(draw.count / 3);
+                }
             }
         }
         Ok(())
@@ -769,7 +844,7 @@ impl Hooks for Passes {
         let mut any = false;
         for (&coord, rec) in &self.columns {
             if let Some(alloc) = &rec.water {
-                if in_frustum_column(coord, WATER_LEVEL - 1, WATER_LEVEL + 2, &planes) {
+                if in_frustum_column(coord, WATER_LEVEL - 2, WATER_LEVEL + 4, &planes) {
                     self.water_arenas.list[alloc.arena].visible.push(alloc.draw);
                     any = true;
                 }
@@ -1019,13 +1094,13 @@ fn eval_physical_sky_cpu(dir_in: Vec3, sky: &SkyState) -> Vec3 {
     let pr = rayleigh_phase_cpu(cos_sun);
     let pm = hg_phase_cpu(cos_sun, 0.80) * 0.78 + hg_phase_cpu(cos_sun, 0.32) * 0.22;
 
-    let day_scale = 1.72 * sun_vis;
-    let mut col = (view_r * (pr * 2.15 + 0.42) + view_m * pm * 1.65) * sun_trans * day_scale;
+    let day_scale = 1.92 * sun_vis;
+    let mut col = (view_r * (pr * 2.15 + 0.44) + view_m * pm * 1.48) * sun_trans * day_scale;
 
-    let day_clear = smoothstep_f32(0.10, 0.42, sun_el);
-    let zenith_rich = Vec3::new(0.84, 0.94, 1.12).lerp(
-        Vec3::new(0.54, 0.78, 1.24),
-        up_y.powf(0.52),
+    let day_clear = smoothstep_f32(0.08, 0.38, sun_el);
+    let zenith_rich = Vec3::new(0.62, 0.96, 1.28).lerp(
+        Vec3::new(0.22, 0.64, 1.54),
+        up_y.powf(0.48),
     );
     col *= Vec3::ONE.lerp(zenith_rich, day_clear);
 
@@ -1116,12 +1191,12 @@ fn frustum_planes(view_proj: Mat4) -> [[f32; 4]; 6] {
 
 #[inline]
 fn in_frustum_column(coord: ColumnCoord, min_y: i32, max_y: i32, planes: &[[f32; 4]; 6]) -> bool {
-    let x0 = (coord[0] * SIDE) as f32;
-    let x1 = x0 + SIDE as f32;
-    let y0 = min_y as f32;
-    let y1 = max_y as f32;
-    let z0 = (coord[1] * SIDE) as f32;
-    let z1 = z0 + SIDE as f32;
+    let x0 = coord[0] as f32 * CHUNK_METERS;
+    let x1 = x0 + CHUNK_METERS;
+    let y0 = min_y as f32 * VOXEL_SIZE;
+    let y1 = max_y as f32 * VOXEL_SIZE;
+    let z0 = coord[1] as f32 * CHUNK_METERS;
+    let z1 = z0 + CHUNK_METERS;
     planes.iter().all(|&[nx, ny, nz, nw]| {
         let px = if nx >= 0.0 { x1 } else { x0 };
         let py = if ny >= 0.0 { y1 } else { y0 };
@@ -1356,6 +1431,7 @@ fn build_gpu_state(
     // Shader modules (reflected by render/build.rs)
     let shadow_mod = device.create_shader_module(shaders::shadow::module());
     let voxel_mod = device.create_shader_module(shaders::voxel::module());
+    let foliage_mod = device.create_shader_module(shaders::foliage::module());
     let sky_mod = device.create_shader_module(shaders::sky::module());
     let water_mod = device.create_shader_module(shaders::water::module());
     let ambient_mod = device.create_shader_module(shaders::ambient_life::module());
@@ -1365,6 +1441,11 @@ fn build_gpu_state(
     // Vertex buffer layouts
     let voxel_vb = wgpu::VertexBufferLayout {
         array_stride: VOXEL_STRIDE,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
+    };
+    let foliage_vb = wgpu::VertexBufferLayout {
+        array_stride: FOLIAGE_STRIDE,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
     };
@@ -1437,6 +1518,45 @@ fn build_gpu_state(
         }),
         primitive: wgpu::PrimitiveState {
             cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: view.depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: view.sample_count,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    // 2b. Double-sided Curved Botanical Foliage pipeline (reuses voxel_pl & voxel_bind!)
+    let foliage_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("voxel botanical foliage pipeline"),
+        layout: Some(&voxel_pl),
+        vertex: wgpu::VertexState {
+            module: &foliage_mod,
+            entry_point: Some(shaders::foliage::entry::FOLIAGE_VS),
+            buffers: &[Some(foliage_vb)],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &foliage_mod,
+            entry_point: Some(shaders::foliage::entry::FOLIAGE_FS),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: view.color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -1703,6 +1823,7 @@ fn build_gpu_state(
         sky_bind,
         shadow_pipeline,
         voxel_pipeline,
+        foliage_pipeline,
         sky_pipeline,
         water_pipeline,
         butterfly_pipeline,

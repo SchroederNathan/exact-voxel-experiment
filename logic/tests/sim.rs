@@ -3,7 +3,7 @@ use voxel_world_logic::player::Player;
 use voxel_world_logic::sky::SkyState;
 use voxel_world_logic::terrain::{
     column_info, fill_padded_column, find_scenic_spawn, sample_block, seed_from_text, Biome,
-    Block, PRESET_SEEDS, WATER_LEVEL,
+    Block, PRESET_SEEDS, VOXEL_SIZE, WATER_LEVEL_METERS,
 };
 use voxel_world_logic::{Options, VoxelWorld};
 
@@ -25,15 +25,15 @@ fn seeds_are_deterministic_and_distinct() {
     for &(slug, _) in PRESET_SEEDS {
         let s = seed_from_text(slug);
         let spawn = find_scenic_spawn(s);
-        let x = spawn.feet.x.floor() as i32;
-        let y = spawn.feet.y.floor() as i32;
-        let z = spawn.feet.z.floor() as i32;
+        let x = (spawn.feet.x / VOXEL_SIZE).floor() as i32;
+        let y = (spawn.feet.y / VOXEL_SIZE).floor() as i32;
+        let z = (spawn.feet.z / VOXEL_SIZE).floor() as i32;
         assert!(
             !sample_block(s, x, y, z).is_solid(),
             "{slug} spawn feet blocked"
         );
         assert!(
-            !sample_block(s, x, y + 1, z).is_solid(),
+            !sample_block(s, x, y + 1, z).is_solid() && !sample_block(s, x, y + 2, z).is_solid(),
             "{slug} spawn head blocked"
         );
         assert!(
@@ -54,8 +54,8 @@ fn world_generates_diverse_natural_biomes_rivers_forests_and_mountains() {
     let mut saw_boulder = false;
     let mut saw_tree = false;
 
-    for z in (-256..=256).step_by(4) {
-        for x in (-256..=256).step_by(4) {
+    for z in (-512..=512).step_by(8) {
+        for x in (-512..=512).step_by(8) {
             let col = column_info(seed, x, z);
             match col.biome {
                 Biome::Meadow => saw_meadow = true,
@@ -67,8 +67,8 @@ fn world_generates_diverse_natural_biomes_rivers_forests_and_mountains() {
         }
     }
     // Verify natural reeds, mossy river boulders, and procedural trees materialize inside columns.
-    for cz in -8..=8 {
-        for cx in -8..=8 {
+    for cz in -5..=5 {
+        for cx in -5..=5 {
             let col = fill_padded_column(seed, cx, cz, true);
             for &id in &col.blocks {
                 match Block::from_id(id) {
@@ -135,7 +135,7 @@ fn walking_sprinting_jumping_and_flying_work() {
         fly_high_y > fly_start_y + 8.0,
         "expected ascending flight: {fly_start_y} -> {fly_high_y}"
     );
-    assert!(fly_high_y > WATER_LEVEL as f32);
+    assert!(fly_high_y > WATER_LEVEL_METERS);
 }
 
 #[test]

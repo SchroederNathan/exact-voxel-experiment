@@ -1,8 +1,17 @@
 {
+  "name": "Voxel World",
   "app": {
     "name": "Voxel World",
-    "id": "com.exact.voxel-world"
+    "id": "com.schroedernathan.voxelworld"
   },
+  "icons": [
+    {
+      "src": "assets/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
   "data": ["pointer-lock"],
   "game": {
     "render": {
@@ -16,6 +25,7 @@
     "shaderRoots": ["render/shaders"],
     "shaderPreludes": {
       "voxel": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
+      "foliage": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
       "sky": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
       "water": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],
       "ambient_life": ["exact-game-render:frame", "render/wgsl/atmosphere.wgsl"],

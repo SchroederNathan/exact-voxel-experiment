@@ -76,8 +76,8 @@ fn eval_god_rays(
 
     let radial = pow(clamp(cos_l, 0.0, 1.0), 6.0);
     let col = select(
-        atmos.moon_color_phase.xyz * atmos.moon_dir_int.w * 0.16,
-        atmos.sun_color_time.xyz * atmos.sun_dir_int.w * 0.22,
+        atmos.moon_color_phase.xyz * atmos.moon_dir_int.w * 0.14,
+        atmos.sun_color_time.xyz * atmos.sun_dir_int.w * 0.11,
         use_sun,
     );
     return col * shafts * radial;

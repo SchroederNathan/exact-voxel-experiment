@@ -116,18 +116,23 @@ fn water_fs(input: WaterVarying) -> @location(0) vec4<f32> {
     let refl_dir = reflect(-v, n);
     let refl_sky = eval_physical_sky(vec3(refl_dir.x, max(refl_dir.y, 0.01), refl_dir.z), false);
     let cloud_refl = sample_cloud_reflection(input.world, refl_dir);
-    let cloud_refl_lit = atmos.sun_color_time.xyz * (sun_int * 0.52 + 0.06)
+    let cloud_refl_lit = atmos.sun_color_time.xyz * (sun_int * 0.48 + 0.05)
         + atmos.moon_color_phase.xyz * (moon_int * 0.22)
-        + atmos.sky_ambient.xyz * 0.55;
+        + atmos.sky_ambient.xyz * 0.32;
     var reflection = mix(refl_sky, cloud_refl_lit, cloud_refl * 0.72);
 
-    // Blazing golden sun specular path & shimmering silver moon specular path on waves!
+    // Blazing golden sun specular path, animated diamond river sparkles & shimmering moon path!
     if !from_below {
         if sun_int > 0.01 && sun_dir.y > 0.0 {
             let h = normalize(sun_dir + v);
             let ndh = max(dot(n, h), 0.0);
-            let glitter = pow(ndh, 420.0) * 11.0 + pow(ndh, 52.0) * 0.52;
-            reflection += atmos.sun_color_time.xyz * (sun_int * glitter * shadow_vis * cloud_vis);
+            let glitter = pow(ndh, 280.0) * 14.0 + pow(ndh, 28.0) * 0.72;
+            // Dancing diamond-bright sun sparkles rippling along the sunlit turquoise river surface!
+            let sp_a = vnoise2(input.world.xz * 3.8 - input.flow * time * 1.4 + vec2(time * 0.55, -time * 0.42));
+            let sp_b = vnoise2(input.world.xz * 7.6 + input.flow * time * 1.1 + vec2(-time * 0.80, time * 0.65));
+            let sparkle_mask = smoothstep(0.54, 0.86, sp_a * sp_b) * smoothstep(95.0, 8.0, dist);
+            let diamond_glint = sparkle_mask * (0.55 + 2.8 * pow(ndh, 8.0)) * smoothstep(0.08, 0.32, sun_dir.y);
+            reflection += atmos.sun_color_time.xyz * (sun_int * (glitter + diamond_glint * 2.4) * shadow_vis * cloud_vis);
         }
         if moon_int > 0.01 && moon_dir.y > 0.0 {
             let h = normalize(moon_dir + v);
@@ -137,33 +142,36 @@ fn water_fs(input: WaterVarying) -> @location(0) vec4<f32> {
         }
     }
 
-    // Beer-Lambert depth-based underwater transmittance & turquoise subsurface wave scattering!
-    let absorb = exp(-water_thickness * vec3(0.42, 0.15, 0.10));
-    let wave_sss = pow(max(dot(v, normalize(-sun_dir + n * 0.5)), 0.0), 4.0)
+    // Luminous glacial-turquoise shallow scattering -> vivid alpine cerulean-sapphire deeper channel!
+    let absorb = exp(-water_thickness * vec3(0.62, 0.16, 0.09));
+    let shallow_t = exp(-water_thickness * 0.45);
+    let water_body = mix(vec3(0.016, 0.175, 0.340), vec3(0.036, 0.405, 0.485), shallow_t);
+    let wave_sss = pow(max(dot(v, normalize(-sun_dir + n * 0.5)), 0.0), 3.2)
         * smoothstep(0.0, 0.45, sun_dir.y) * shadow_vis * cloud_vis;
-    let deep_scatter_col = vec3(0.018, 0.105, 0.138)
-        * (atmos.sun_color_time.xyz * sun_int * 0.72 * cloud_vis + atmos.sky_ambient.xyz * 0.65 + vec3(0.035))
-        + vec3(0.02, 0.24, 0.22) * (sun_int * wave_sss * 0.42);
+    let deep_scatter_col = water_body
+        * (atmos.sun_color_time.xyz * sun_int * 0.74 * cloud_vis + atmos.sky_ambient.xyz * 0.46 + vec3(0.035))
+        + vec3(0.03, 0.36, 0.40) * (sun_int * wave_sss * 0.44);
 
-    // Sunlit caustics projected onto shallow natural riverbeds (culled beyond 150m where sub-pixel!).
+    // Bright sunlit caustics projected onto shallow natural riverbeds!
     var lit_bed = bed_color;
     if dist < 150.0 {
-        let caustic_fade = exp(-water_thickness * 0.22) * smoothstep(0.05, 0.35, water_thickness);
+        let caustic_fade = exp(-water_thickness * 0.22) * smoothstep(0.04, 0.30, water_thickness);
         let caustic = water_caustic_pattern(input.world.xz, time) * caustic_fade * shadow_vis * cloud_vis;
-        lit_bed += atmos.sun_color_time.xyz * (sun_int * caustic * 0.44);
+        lit_bed += atmos.sun_color_time.xyz * (sun_int * caustic * 0.56);
     }
 
     let refracted = mix(deep_scatter_col, lit_bed, absorb);
-    var color = mix(refracted, reflection, clamp(fresnel, 0.0, 0.96));
+    // Keep vibrant turquoise body shining through cleanly while grazing angles reflect azure sky & clouds!
+    var color = mix(refracted, reflection, clamp(fresnel * 0.82, 0.0, 0.92));
 
-    // Delicate white shoreline foam where river waves lap against natural banks & boulders!
-    if !from_below && dist < 115.0 && water_thickness < 0.55 {
+    // Crisp bright white-aqua shoreline foam hugging every curving terraced emerald bank!
+    if !from_below && dist < 125.0 && water_thickness < 0.65 {
         let foam_noise = vnoise2(input.world.xz * 3.8 + vec2(time * 0.45, -time * 0.32));
-        let foam = smoothstep(0.50, 0.04, water_thickness) * smoothstep(0.32, 0.78, foam_noise);
-        let foam_light = atmos.sun_color_time.xyz * sun_int * 0.52 * shadow_vis * cloud_vis
-            + atmos.sky_ambient.xyz * 0.62
-            + atmos.moon_color_phase.xyz * moon_int * 0.35;
-        color = mix(color, foam_light * 0.88, foam * 0.55);
+        let foam = smoothstep(0.60, 0.04, water_thickness) * smoothstep(0.24, 0.74, foam_noise);
+        let foam_light = atmos.sun_color_time.xyz * sun_int * 0.58 * shadow_vis * cloud_vis
+            + atmos.sky_ambient.xyz * 0.46
+            + atmos.moon_color_phase.xyz * moon_int * 0.36;
+        color = mix(color, foam_light * 1.05, foam * 0.76);
     }
 
     // Subtle Purkinje mesopic shift at night so river water harmonizes with moonlit banks!

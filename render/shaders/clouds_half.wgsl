@@ -77,8 +77,8 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
     let use_sun = atmos.sun_dir_int.y > -0.08;
     let light_dir = select(moon_dir, sun_dir, use_sun);
     let light_col = select(
-        atmos.moon_color_phase.xyz * (atmos.moon_dir_int.w * 0.52 + 0.035),
-        atmos.sun_color_time.xyz * (atmos.sun_dir_int.w * 0.98 + 0.14),
+        atmos.moon_color_phase.xyz * (atmos.moon_dir_int.w * 0.48 + 0.03),
+        atmos.sun_color_time.xyz * (atmos.sun_dir_int.w * 0.66 + 0.10),
         use_sun,
     );
 
@@ -97,12 +97,13 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
 
     var accum = vec3(0.0);
     var trans = 1.0;
-    let sigma_t = 0.095;
+    // High optical density gives crisp, tactile, bright white sculpted micro-voxel cloud surfaces!
+    let sigma_t = 0.22;
     let inv_steps = 1.0 / f32(steps);
-    let light_steps = array<f32, 3>(12.0, 32.0, 68.0);
-    let light_weights = array<f32, 3>(1.0, 1.5, 2.2);
-    // Warm sunlight bounced up from sunlit terrain gently warms cloud undersides!
-    let ground_up_bounce = light_col * vec3(0.24, 0.27, 0.19) * select(0.12, 0.32, use_sun);
+    let light_steps = array<f32, 3>(10.0, 28.0, 62.0);
+    let light_weights = array<f32, 3>(0.9, 1.35, 1.85);
+    let day_vis = smoothstep(-0.06, 0.22, atmos.sun_dir_int.y);
+    let ground_up_bounce = light_col * vec3(0.22, 0.28, 0.26) * select(0.10, 0.22, use_sun);
 
     for (var i = 0; i < 60; i++) {
         if i >= steps || trans < 0.015 {
@@ -110,11 +111,10 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
         }
         let u0 = f32(i) * inv_steps;
         let u1 = f32(i + 1) * inv_steps;
-        let um = (f32(i) + ign) * inv_steps;
-        // Quadratic-weighted step distribution: ~2.2x finer steps on near/overhead billowing undersides!
-        let f0 = u0 * (0.45 + 0.55 * u0);
-        let f1 = u1 * (0.45 + 0.55 * u1);
-        let fm = um * (0.45 + 0.55 * um);
+        let um = (f32(i) + ign * 0.65) * inv_steps;
+        let f0 = u0 * (0.42 + 0.58 * u0);
+        let f1 = u1 * (0.42 + 0.58 * u1);
+        let fm = um * (0.42 + 0.58 * um);
         let t = t_start + span * fm;
         let step_dt = span * (f1 - f0);
 
@@ -126,28 +126,44 @@ fn clouds_fs(input: CloudVarying) -> @location(0) vec4<f32> {
         if coarse > 0.003 {
             let d = sample_cloud_density(pos, true);
             if d > 0.003 {
-                // 3 exponentially spaced light steps capture both crisp puff self-shadowing & deep cores!
                 var light_od = 0.0;
                 for (var j = 0; j < 3; j++) {
                     let lpos = pos + light_dir * light_steps[j];
-                    light_od += sample_cloud_density(lpos, false) * light_weights[j] * 1.05;
+                    light_od += sample_cloud_density(lpos, false) * light_weights[j] * 0.92;
                 }
 
-                // Sculptural multi-scattering + Beer-Powder edge silver-lining (rich 3D bellies, bright sunlit crowns!)
-                let ms0 = exp(-light_od * 1.18);
+                // Crisp 3D micro-voxel puff facet normal for sculpted sunlit faces & bright blue bellies!
+                let eps = 3.6;
+                var facet_lit = 0.62;
+                if trans > 0.20 {
+                    let dx = sample_cloud_density(pos + vec3(eps, 0.0, 0.0), true) - d;
+                    let dy = sample_cloud_density(pos + vec3(0.0, eps, 0.0), true) - d;
+                    let dz = sample_cloud_density(pos + vec3(0.0, 0.0, eps), true) - d;
+                    let grad = vec3(-dx, -dy, -dz);
+                    let gl = length(grad);
+                    if gl > 0.001 {
+                        let n_vox = grad / gl;
+                        facet_lit = clamp(dot(n_vox, light_dir) * 0.55 + 0.45 + max(n_vox.y, 0.0) * 0.25, 0.18, 1.15);
+                    }
+                }
+
+                // Bright sunlit snow-white micro-voxel crests + crisp cool periwinkle-blue rounded undersides!
+                let ms0 = exp(-light_od * 1.15);
                 let ms1 = exp(-light_od * 0.34) * 0.28;
-                let ms2 = exp(-light_od * 0.11) * 0.09;
-                let powder = 1.0 - exp(-light_od * 2.2) * 0.45 * (1.0 - max(cos_l, 0.0));
-                let direct_atten = (ms0 * powder + ms1 + ms2) * 0.88;
+                let ms2 = exp(-light_od * 0.12) * 0.10;
+                let direct_atten = (ms0 * facet_lit + ms1 + ms2) * 0.84;
 
                 let h_frac = clamp((pos.y - base_y) / max(top_y - base_y, 1.0), 0.0, 1.0);
-                let crown_lift = 0.72 + 0.52 * smoothstep(0.18, 0.80, h_frac);
+                let crown_lift = 0.68 + 0.52 * smoothstep(0.14, 0.78, h_frac);
 
-                // Sculptural cool-blue/sunset-plum shaded bellies + bright luminous crowns!
-                let belly_col = mix(sky_top * 0.40, sky_hor * 0.30, 0.36) + ground_up_bounce * (1.0 - h_frac) * 0.65;
-                let crown_col = mix(sky_hor * 0.46, sky_top * 0.88, 0.68);
-                let ambient_cloud = mix(belly_col, crown_col, smoothstep(0.12, 0.82, h_frac));
-                let scatter = light_col * (direct_atten * phase * crown_lift) + ambient_cloud;
+    // Clean sculpted periwinkle-azure cloud undersides (crisp 3D contrast!) + sunlit snow-white crowns!
+                let sky_cloud = sky_top * 0.46;
+                let blue_belly = mix(sky_hor * 0.36, sky_cloud * vec3(0.66, 0.86, 1.24), 0.58)
+                    + vec3(0.03, 0.08, 0.17) * day_vis
+                    + ground_up_bounce * (1.0 - h_frac) * 0.25;
+                let bright_crown = mix(sky_hor * 0.40, vec3(0.72, 0.76, 0.82) * max(day_vis, 0.12) + sky_cloud * 0.55, 0.72);
+                let ambient_cloud = mix(blue_belly, bright_crown, smoothstep(0.14, 0.78, h_frac));
+                let scatter = light_col * (direct_atten * mix(0.82, phase, 0.48) * crown_lift) + ambient_cloud;
 
                 let far_fade = smoothstep(max_cloud_dist, max_cloud_dist * 0.54, t);
                 let span_fade = smoothstep(t_end, t_start + span * 0.76, t);

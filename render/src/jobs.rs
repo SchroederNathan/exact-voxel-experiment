@@ -11,7 +11,7 @@ pub const REMOTE: &[RemoteJob] = &[RemoteJob::of::<MeshJob>()];
 pub const LIMITS: Limits = Limits {
     queued_bytes: 1024 * 1024,
     running: 8,
-    completed_bytes: 96 * 1024 * 1024,
+    completed_bytes: 128 * 1024 * 1024,
     take_per_frame: 96,
 };
 
@@ -79,9 +79,11 @@ impl WireJob for MeshJob {
 
     fn encode_output(output: &Self::Output, out: &mut Vec<u8>) {
         let m = &output.mesh;
-        let cap = 44
+        let cap = 56
             + m.solid_vertices.len()
             + m.solid_indices.len()
+            + m.foliage_vertices.len()
+            + m.foliage_indices.len()
             + m.water_vertices.len()
             + m.water_indices.len();
         out.reserve(cap);
@@ -93,17 +95,22 @@ impl WireJob for MeshJob {
         out.extend_from_slice(&m.solid_index_count.to_le_bytes());
         out.extend_from_slice(&(m.solid_vertices.len() as u32).to_le_bytes());
         out.extend_from_slice(&(m.solid_indices.len() as u32).to_le_bytes());
+        out.extend_from_slice(&m.foliage_index_count.to_le_bytes());
+        out.extend_from_slice(&(m.foliage_vertices.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(m.foliage_indices.len() as u32).to_le_bytes());
         out.extend_from_slice(&m.water_index_count.to_le_bytes());
         out.extend_from_slice(&(m.water_vertices.len() as u32).to_le_bytes());
         out.extend_from_slice(&(m.water_indices.len() as u32).to_le_bytes());
         out.extend_from_slice(&m.solid_vertices);
         out.extend_from_slice(&m.solid_indices);
+        out.extend_from_slice(&m.foliage_vertices);
+        out.extend_from_slice(&m.foliage_indices);
         out.extend_from_slice(&m.water_vertices);
         out.extend_from_slice(&m.water_indices);
     }
 
     fn decode_output(bytes: &[u8]) -> Result<Self::Output, JobError> {
-        if bytes.len() < 44 {
+        if bytes.len() < 56 {
             return Err(JobError("short mesh job output".into()));
         }
         let mut pos = 0usize;
@@ -122,6 +129,9 @@ impl WireJob for MeshJob {
         let solid_index_count = read_u32()?;
         let sv_len = read_u32()? as usize;
         let si_len = read_u32()? as usize;
+        let foliage_index_count = read_u32()?;
+        let fv_len = read_u32()? as usize;
+        let fi_len = read_u32()? as usize;
         let water_index_count = read_u32()?;
         let wv_len = read_u32()? as usize;
         let wi_len = read_u32()? as usize;
@@ -139,6 +149,8 @@ impl WireJob for MeshJob {
 
         let solid_vertices = take(&mut pos, sv_len)?;
         let solid_indices = take(&mut pos, si_len)?;
+        let foliage_vertices = take(&mut pos, fv_len)?;
+        let foliage_indices = take(&mut pos, fi_len)?;
         let water_vertices = take(&mut pos, wv_len)?;
         let water_indices = take(&mut pos, wi_len)?;
 
@@ -151,6 +163,9 @@ impl WireJob for MeshJob {
                 solid_vertices,
                 solid_indices,
                 solid_index_count,
+                foliage_vertices,
+                foliage_indices,
+                foliage_index_count,
                 water_vertices,
                 water_indices,
                 water_index_count,

@@ -39,12 +39,12 @@ pub struct SkyState {
 impl Default for SkyState {
     fn default() -> Self {
         let mut s = Self {
-            // Start in crisp Golden Morning (~07:20 AM): warm raking sunlight across the river valley,
-            // bright luminous sky fill, and long sculptural tree & mountain shadows!
-            time_hours: 7.30,
+            // Start in radiant crisp alpine morning (~08:25 AM): vivid cerulean sky, warm golden sunlight
+            // raking across terraced meadows, crystal-turquoise rivers, and dramatic alpine peaks!
+            time_hours: 8.40,
             day_speed: 1.0,
             lunar_phase: 0.62,
-            cloud_coverage: 0.52,
+            cloud_coverage: 0.48,
             cloud_time: 24.0,
             sun_dir: Vec3::new(0.7, 0.4, 0.5).normalize(),
             sun_color: Vec3::ONE,
@@ -110,13 +110,13 @@ impl SkyState {
         let sun_up = ((sun_el + 0.045) / 0.12).clamp(0.0, 1.0);
         let high = (sun_el / 0.52).clamp(0.0, 1.0);
         let golden = powf(1.0 - high, 2.2);
-        // Deep warm amber-gold right at horizon -> honey gold -> clean warm-daylight white at noon.
+        // Deep warm amber-gold right at horizon -> honey gold -> warm radiant sunlit white at midday.
         let sun_r = 1.0;
-        let sun_g = lerp(0.95, 0.40, golden);
-        let sun_b = lerp(0.89, 0.12, powf(1.0 - high, 1.85));
+        let sun_g = lerp(0.95, 0.42, golden);
+        let sun_b = lerp(0.84, 0.14, powf(1.0 - high, 1.80));
         self.sun_color = Vec3::new(sun_r, sun_g, sun_b);
-        // Punchy direct sunlight across golden hour & midday for unmistakable sunlit vs shadow contrast!
-        self.sun_intensity = sun_up * lerp(1.95, 3.10, powf(high, 0.52));
+        // Physically calibrated sunlit key light (~4.8:1 key-to-fill ratio with balanced sky hemisphere fill!).
+        self.sun_intensity = sun_up * lerp(1.90, 2.72, powf(high, 0.50));
 
         // Moonlight: crisp cool silver-blue, balanced so nights look serene & natural (never neon green!).
         let moon_up = ((moon_el + 0.03) / 0.14).clamp(0.0, 1.0);
@@ -127,10 +127,10 @@ impl SkyState {
         self.moon_intensity =
             moon_up * moon_phase_gain * lerp(0.08, 0.50, night_weight) * lerp(0.68, 1.0, moon_el.max(0.0));
 
-        // Photographic ACES exposure curve: rich deep colors at midday & sunset, legible starry nights!
+        // Clean photographic ACES exposure: rich saturated daytime & golden hour without highlight clipping!
         let day_factor = ((sun_el + 0.05) / 0.36).clamp(0.0, 1.0);
         let golden_lift = (1.0 - ((sun_el - 0.04) / 0.16).abs()).clamp(0.0, 1.0);
-        self.exposure = lerp(1.04, 0.78, day_factor) + golden_lift * 0.06;
+        self.exposure = lerp(1.02, 0.85, day_factor) + golden_lift * 0.05;
     }
 
     /// Build a matching Exact `Environment` resource for IBL, bloom, and ACES tonemapping.
@@ -164,9 +164,9 @@ impl SkyState {
             exposure: self.exposure,
             sun_disc: 0.0,
             bloom: Some(Bloom {
-                threshold: 1.25,
-                intensity: 0.14,
-                radius: 1.5,
+                threshold: 1.35,
+                intensity: 0.13,
+                radius: 1.4,
             }),
             fog: Some(Fog {
                 density: 0.0,

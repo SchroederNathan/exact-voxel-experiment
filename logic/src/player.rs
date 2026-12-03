@@ -1,7 +1,9 @@
 //! First-person player controller: walking, sprinting, jumping, swimming, 3D flying,
 //! voxel AABB collision, and smooth aerial orbit preview for the Seed Explorer.
 
-use crate::terrain::{column_info, sample_block, Biome, ScenicSpawn, WATER_LEVEL};
+use crate::terrain::{
+    column_info, sample_block, Biome, ScenicSpawn, VOXEL_SIZE, WATER_LEVEL_METERS,
+};
 use exact_game::math::{cos, sin};
 use exact_game::{Input, Quat, Resource, Vec2, Vec3};
 
@@ -52,7 +54,7 @@ pub struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
-            feet: Vec3::new(0.5, (WATER_LEVEL + 6) as f32, 0.5),
+            feet: Vec3::new(0.25, WATER_LEVEL_METERS + 6.0, 0.25),
             velocity: Vec3::ZERO,
             yaw: 0.0,
             pitch: -0.10,
@@ -69,7 +71,7 @@ impl Default for Player {
             bob_weight: 0.0,
             fov_degrees: 70.0,
             preview_angle: 0.0,
-            spawn_anchor: Vec3::new(0.5, (WATER_LEVEL + 6) as f32, 0.5),
+            spawn_anchor: Vec3::new(0.25, WATER_LEVEL_METERS + 6.0, 0.25),
             spawn_yaw: 0.0,
             spawn_pitch: -0.10,
         }
@@ -123,23 +125,24 @@ impl Player {
         let cam_z = self.spawn_anchor.z - fwd_z * (12.0 + drift) + side_z * sway;
 
         // Guarantee generous clearance above any hillside or forest canopy under the preview camera!
-        let ix = cam_x.floor() as i32;
-        let iz = cam_z.floor() as i32;
-        let ground = column_info(seed, ix, iz)
+        let ix = (cam_x / VOXEL_SIZE).floor() as i32;
+        let iz = (cam_z / VOXEL_SIZE).floor() as i32;
+        let ground_vox = column_info(seed, ix, iz)
             .height
-            .max(column_info(seed, ix + 5, iz).height)
-            .max(column_info(seed, ix - 5, iz).height)
-            .max(column_info(seed, ix, iz + 5).height)
-            .max(column_info(seed, ix, iz - 5).height);
+            .max(column_info(seed, ix + 10, iz).height)
+            .max(column_info(seed, ix - 10, iz).height)
+            .max(column_info(seed, ix, iz + 10).height)
+            .max(column_info(seed, ix, iz - 10).height);
+        let ground_m = ground_vox as f32 * VOXEL_SIZE;
         let cam_y = (self.spawn_anchor.y + 20.0)
-            .max((WATER_LEVEL + 26) as f32)
-            .max((ground + 16) as f32)
+            .max(WATER_LEVEL_METERS + 26.0)
+            .max(ground_m + 16.0)
             + sin(self.preview_angle * 0.6) * 3.0;
 
         let eye = Vec3::new(cam_x, cam_y, cam_z);
         let look_target = Vec3::new(
             self.spawn_anchor.x + fwd_x * 95.0,
-            (WATER_LEVEL + 16) as f32,
+            WATER_LEVEL_METERS + 16.0,
             self.spawn_anchor.z + fwd_z * 95.0,
         );
         let dir = (look_target - eye).normalize();
@@ -167,7 +170,12 @@ impl Player {
     }
 
     pub fn biome_at_player(&self, seed: u64) -> Biome {
-        column_info(seed, self.feet.x.floor() as i32, self.feet.z.floor() as i32).biome
+        column_info(
+            seed,
+            (self.feet.x / VOXEL_SIZE).floor() as i32,
+            (self.feet.z / VOXEL_SIZE).floor() as i32,
+        )
+        .biome
     }
 
     /// Advance first-person look, walk/run/jump/swim/fly physics, and voxel collision.
@@ -231,11 +239,11 @@ impl Player {
         let sprint_held = input.held("sprint") || self.sprint_toggle;
         self.sprinting = sprint_held && (move_stick.y > 0.1 || self.flying);
 
-        // Check water submersion at feet/waist and eye.
-        let fx = self.feet.x.floor() as i32;
-        let fz = self.feet.z.floor() as i32;
-        let waist_y = (self.feet.y + 0.55).floor() as i32;
-        let eye_y = (self.feet.y + EYE_HEIGHT).floor() as i32;
+        // Check water submersion at feet/waist and eye (converted to half-meter voxel indices).
+        let fx = (self.feet.x / VOXEL_SIZE).floor() as i32;
+        let fz = (self.feet.z / VOXEL_SIZE).floor() as i32;
+        let waist_y = ((self.feet.y + 0.55) / VOXEL_SIZE).floor() as i32;
+        let eye_y = ((self.feet.y + EYE_HEIGHT) / VOXEL_SIZE).floor() as i32;
         self.in_water = sample_block(seed, fx, waist_y, fz).is_water();
         self.eye_submerged = sample_block(seed, fx, eye_y, fz).is_water();
 
@@ -344,10 +352,10 @@ impl Player {
             pos.y = next_y;
             self.grounded = false;
         } else if delta.y < 0.0 {
-            // Snap cleanly onto the supporting voxel top.
-            pos.y = pos.y.floor();
+            // Snap cleanly onto the supporting half-meter voxel top.
+            pos.y = (pos.y / VOXEL_SIZE).floor() * VOXEL_SIZE;
             while collides(seed, pos) {
-                pos.y += 1.0;
+                pos.y += VOXEL_SIZE;
             }
             self.velocity.y = 0.0;
             self.grounded = true;
@@ -355,32 +363,46 @@ impl Player {
             self.velocity.y = 0.0;
         }
 
-        // Resolve X (with gentle automatic 1-block step-up when grounded on stairs/bridges/hills!).
+        // Resolve X (smooth automatic 0.5m single-step or 1.0m double-step up slopes & banks!).
         let next_x = pos.x + delta.x;
         if !collides(seed, Vec3::new(next_x, pos.y, pos.z)) {
             pos.x = next_x;
-        } else if self.grounded
-            && !self.flying
-            && !collides(seed, Vec3::new(next_x, pos.y + 1.02, pos.z))
-            && !collides(seed, Vec3::new(pos.x, pos.y + 1.02, pos.z))
-        {
-            pos.x = next_x;
-            pos.y += 1.0;
+        } else if self.grounded && !self.flying {
+            if !collides(seed, Vec3::new(next_x, pos.y + VOXEL_SIZE + 0.02, pos.z))
+                && !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE + 0.02, pos.z))
+            {
+                pos.x = next_x;
+                pos.y += VOXEL_SIZE;
+            } else if !collides(seed, Vec3::new(next_x, pos.y + VOXEL_SIZE * 2.0 + 0.02, pos.z))
+                && !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE * 2.0 + 0.02, pos.z))
+            {
+                pos.x = next_x;
+                pos.y += VOXEL_SIZE * 2.0;
+            } else {
+                self.velocity.x = 0.0;
+            }
         } else {
             self.velocity.x = 0.0;
         }
 
-        // Resolve Z (with the same smooth 1-block step-up).
+        // Resolve Z (with the same smooth 0.5m / 1.0m automatic step-up).
         let next_z = pos.z + delta.z;
         if !collides(seed, Vec3::new(pos.x, pos.y, next_z)) {
             pos.z = next_z;
-        } else if self.grounded
-            && !self.flying
-            && !collides(seed, Vec3::new(pos.x, pos.y + 1.02, next_z))
-            && !collides(seed, Vec3::new(pos.x, pos.y + 1.02, pos.z))
-        {
-            pos.z = next_z;
-            pos.y += 1.0;
+        } else if self.grounded && !self.flying {
+            if !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE + 0.02, next_z))
+                && !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE + 0.02, pos.z))
+            {
+                pos.z = next_z;
+                pos.y += VOXEL_SIZE;
+            } else if !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE * 2.0 + 0.02, next_z))
+                && !collides(seed, Vec3::new(pos.x, pos.y + VOXEL_SIZE * 2.0 + 0.02, pos.z))
+            {
+                pos.z = next_z;
+                pos.y += VOXEL_SIZE * 2.0;
+            } else {
+                self.velocity.z = 0.0;
+            }
         } else {
             self.velocity.z = 0.0;
         }
@@ -390,12 +412,12 @@ impl Player {
 }
 
 fn collides(seed: u64, feet: Vec3) -> bool {
-    let min_x = (feet.x - HALF_WIDTH).floor() as i32;
-    let max_x = (feet.x + HALF_WIDTH).floor() as i32;
-    let min_y = (feet.y + 0.01).floor() as i32;
-    let max_y = (feet.y + PLAYER_HEIGHT).floor() as i32;
-    let min_z = (feet.z - HALF_WIDTH).floor() as i32;
-    let max_z = (feet.z + HALF_WIDTH).floor() as i32;
+    let min_x = ((feet.x - HALF_WIDTH) / VOXEL_SIZE).floor() as i32;
+    let max_x = ((feet.x + HALF_WIDTH) / VOXEL_SIZE).floor() as i32;
+    let min_y = ((feet.y + 0.01) / VOXEL_SIZE).floor() as i32;
+    let max_y = ((feet.y + PLAYER_HEIGHT) / VOXEL_SIZE).floor() as i32;
+    let min_z = ((feet.z - HALF_WIDTH) / VOXEL_SIZE).floor() as i32;
+    let max_z = ((feet.z + HALF_WIDTH) / VOXEL_SIZE).floor() as i32;
 
     for y in min_y..=max_y {
         for z in min_z..=max_z {

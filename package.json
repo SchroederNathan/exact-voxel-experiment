@@ -1,0 +1,8 @@
+{
+  "name": "voxel-world",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "expo-modules-autolinking": "^58.1.0"
+  }
+}
