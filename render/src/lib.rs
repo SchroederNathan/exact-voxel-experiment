@@ -8,8 +8,8 @@
 
 use exact_game_render::exact_game::{Mat4, Vec3, Vec4};
 use exact_game_render::{
-    FrameView, FrameWork, HookGpu, Hooks, Jobs, JobsReport, Needs, PostInputs, RemoteJob,
-    RenderError, RenderWorld, SceneCopy,
+    FrameView, FrameWork, GpuTier, HookGpu, HookWork, Hooks, Jobs, JobsReport, Needs, PostInputs,
+    RemoteJob, RenderError, RenderWorld, SceneCopy,
 };
 use exact_gpu::wgpu;
 use std::collections::BTreeMap;
@@ -149,6 +149,7 @@ pub struct Passes {
     cascade_mats: [Mat4; 2],
     shadow_enabled: bool,
     work: FrameWork,
+    hook_work: HookWork,
     last_error: Option<String>,
 }
 
@@ -171,6 +172,7 @@ impl Default for Passes {
             cascade_mats: [Mat4::IDENTITY; 2],
             shadow_enabled: true,
             work: FrameWork::default(),
+            hook_work: HookWork::default(),
             last_error: None,
         }
     }
@@ -232,13 +234,10 @@ impl Passes {
     }
 
     fn ensure_gpu(&mut self, gpu: &HookGpu<'_>, view: &FrameView<'_>, detail_level: u32) {
-        // Scale shadow resolution cleanly across GPU tiers (1024 on Low/1x mobile, 2048 on High).
-        let shadow_res = if detail_level == 0 || (view.sample_count == 1 && view.pixels.0 < 900) {
-            1024
-        } else if detail_level == 1 {
-            1536
-        } else {
-            2048
+        let shadow_res = match detail_level {
+            0 => 1024,
+            1 => 1536,
+            _ => 2048,
         };
         let key = PipelineKey {
             color_format: view.color_format,
@@ -259,11 +258,15 @@ impl Passes {
                     state.clouds_texture = tex;
                     state.clouds_view = tex_view;
                     state.clouds_size = half_size;
+                    self.hook_work.textures += 1;
                 }
             }
             return;
         }
         self.gpu = Some(build_gpu_state(gpu, view, key, half_size));
+        self.hook_work.pipelines += 9;
+        self.hook_work.buffers += 3;
+        self.hook_work.textures += 2;
     }
 
     fn update_streaming(
@@ -622,20 +625,19 @@ impl Hooks for Passes {
             .map(|r| (*r).clone())
             .unwrap_or_default();
 
-        // Adapt chunk streaming radius to GPU tier / sample count & detail level (up to 24 chunks = 384 blocks!).
-        let tier_cap = if view.sample_count == 1 && view.pixels.0 < 900 {
-            14
-        } else {
-            cfg.view_radius.clamp(12, 24)
+        let (rung_radius, rung_detail) = match view.rung {
+            GpuTier::Low => (14, 0),
+            GpuTier::Mid => (18, 1),
+            GpuTier::High => (24, 2),
         };
-        self.view_radius = tier_cap;
-        self.detail_level = cfg.detail_level;
+        self.view_radius = cfg.view_radius.clamp(12, 24).min(rung_radius);
+        self.detail_level = cfg.detail_level.min(rung_detail);
 
         if view.time.reset || self.seed != Some(cfg.seed) {
             self.reset_world(cfg.seed);
         }
 
-        self.ensure_gpu(gpu, view, cfg.detail_level);
+        self.ensure_gpu(gpu, view, self.detail_level);
         self.update_streaming(gpu, view, cfg.seed, view.frame.camera_position);
         self.update_uniforms(gpu, view, world);
         Ok(())
@@ -667,6 +669,10 @@ impl Hooks for Passes {
 
     fn error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    fn work(&self) -> Option<HookWork> {
+        Some(self.hook_work)
     }
 
     fn frame_work(&self) -> Option<FrameWork> {
@@ -1212,6 +1218,7 @@ fn build_gpu_state(
     half_size: (u32, u32),
 ) -> GpuState {
     let device = gpu.device;
+    let cache = gpu.pipeline_cache();
     let shadow_res = key.shadow_res;
 
     // Uniform buffers
@@ -1488,7 +1495,7 @@ fn build_gpu_state(
         }),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 2. Opaque Voxel pipeline
@@ -1532,7 +1539,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 2b. Double-sided Curved Botanical Foliage pipeline (reuses voxel_pl & voxel_bind!)
@@ -1571,7 +1578,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 3. Background Sky pipeline (renders at z = 1.0 behind all opaque voxel terrain)
@@ -1612,7 +1619,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 4. Water surface pipeline (Hooks::surface, reads SCENE_COPY HDR + depth, writes depth)
@@ -1656,7 +1663,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 4b. Ambient Wilderness Life pipelines (reuses sky_pl: group 0 = frame, group 1 = atmos!)
@@ -1695,7 +1702,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     let mote_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1733,7 +1740,7 @@ fn build_gpu_state(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 5a. Half-Resolution Volumetric 3D Clouds pipeline (Rgba16Float target)
@@ -1765,7 +1772,7 @@ fn build_gpu_state(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     // 5b. Full-Resolution Depth-Aware Cloud Composite + God Rays HDR Post pipeline
@@ -1797,7 +1804,7 @@ fn build_gpu_state(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     });
 
     GpuState {
