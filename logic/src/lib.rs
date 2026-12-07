@@ -188,6 +188,7 @@ impl Game for VoxelWorld {
                     far: 960.0,
                     active: true,
                     shift: Vec2::ZERO,
+                    ..Camera::default()
                 },
                 MouseLook {
                     yaw_per_point: -LOOK_SENSITIVITY,

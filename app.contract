@@ -121,10 +121,10 @@ component VoxelWorld
     main viewport-fit="cover" navigationKey=`${top(nav).id}` navigationBack="close" width="100%" height="100%"
       for e in stack(nav) key=e.id
         if e.name == "world"
-          column navigationKey=`${e.id}` navigationBar="none" -exact-safe-area="none" position="absolute" inset=0 width="100%" height="100%"
+          column navigationKey=`${e.id}` navigationBar="none" -exact-safe-area-ignore="container" position="absolute" inset=0 width="100%" height="100%" --safe-top="var(--exact-safe-area-inset-top)" --safe-right="var(--exact-safe-area-inset-right)" --safe-bottom="var(--exact-safe-area-inset-bottom)" --safe-left="var(--exact-safe-area-inset-left)"
             canvas surface=world(seed=activeSeed, quality=quality, explore=explore, paused=paused, restart=again) testId="world" data-pointer-lock=(explore and top(nav).name == "world" ? "true" : "false") width="100%" height="100%" position="relative"
               if explore and touch
-                row testId="hud-bottom" position="absolute" bottom="calc(var(--exact-safe-area-inset-bottom) + 16px)" left="calc(var(--exact-safe-area-inset-left) + 16px)" right="calc(var(--exact-safe-area-inset-right) + 16px)" align-items="end" justify-content="space-between" pointer-events="none"
+                row testId="hud-bottom" position="absolute" bottom="calc(var(--safe-bottom) + 16px)" left="calc(var(--safe-left) + 16px)" right="calc(var(--safe-right) + 16px)" align-items="end" justify-content="space-between" pointer-events="none"
                   button action="move" role="slider" aria-label="Move" testId="move" width="5.75rem" height="5.75rem" border-radius="2.875rem" backgroundMaterial="glass" display="flex" align-items="center" justify-content="center" pointer-events="auto"
                     text "Move" font="-exact-footnote" font-weight=500 color="-exact-label"
                   column gap=10 align-items="end" pointer-events="auto"
@@ -141,7 +141,7 @@ component VoxelWorld
                         text (hud.flying ? "Up" : "Jump") font="-exact-subheadline" font-weight=600 color="AccentColorText"
 
             if hud.seed_label == ""
-              row testId="loading-cover" position="absolute" top="calc(var(--exact-safe-area-inset-top) + 12px)" right="calc(var(--exact-safe-area-inset-right) + 14px)" padding="6px 12px" border-radius=999 backgroundMaterial="glass" pointer-events="none"
+              row testId="loading-cover" position="absolute" top="calc(var(--safe-top) + 12px)" right="calc(var(--safe-right) + 14px)" padding="6px 12px" border-radius=999 backgroundMaterial="glass" pointer-events="none"
                 text "Loading…" font="-exact-caption1" color="-exact-secondary-label"
 
             if not explore
@@ -174,7 +174,7 @@ component VoxelWorld
               column testId="crosshair" position="absolute" inset=0 align-items="center" justify-content="center" pointer-events="none"
                 box width=4 height=4 border-radius=2 background-color="rgba(255,255,255,0.75)"
 
-              row testId="hud-top" position="absolute" top="calc(var(--exact-safe-area-inset-top) + 12px)" left="calc(var(--exact-safe-area-inset-left) + 14px)" right="calc(var(--exact-safe-area-inset-right) + 14px)" gap=8 align-items="center" justify-content="space-between" pointer-events="none"
+              row testId="hud-top" position="absolute" top="calc(var(--safe-top) + 12px)" left="calc(var(--safe-left) + 14px)" right="calc(var(--safe-right) + 14px)" gap=8 align-items="center" justify-content="space-between" pointer-events="none"
                 row padding="7px 12px" gap=6 border-radius=999 backgroundMaterial="glass" align-items="center" pointer-events="auto"
                   text hud.biome testId="hud-biome" font="-exact-subheadline" font-weight=500 color="-exact-label"
                   text "·" font="-exact-subheadline" color="-exact-tertiary-label"
